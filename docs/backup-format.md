@@ -392,10 +392,13 @@ Explicitly confirmed **replacement** restores exactly the archive's contents, so
 replacing the collection with a format 1–4 archive makes every bean active.
 
 Internal database schema v4 adds `archived_at` while accepting existing v1–v3
-storage. Before the `ALTER`, or before any later IndexedDB write when an older
+storage. Before any `ALTER`, or before any later IndexedDB write when an older
 snapshot is restored, `schema-v3-before-archive` retains an immutable copy of the
-original tables. A failed copy or `ALTER` rolls back, shows a recoverable startup
-error and leaves the previous build able to open the unchanged storage. The
+original tables. Startup stores every pending recovery copy (including
+`schema-v2-before-webp` for a direct upgrade from v1 or v2) before the first
+`ALTER`, then adds all missing bean columns in one transaction. A failed copy or
+`ALTER` therefore leaves the entry schema unchanged, shows a recoverable startup
+error and keeps the storage openable by the release being upgraded from. The
 migration rewrites no record. The existing OPFS/WAL names, IndexedDB names,
 snapshot/backend keys, ownership lock and origin are unchanged; the recovery key
 is additive metadata, never storage identity.

@@ -370,54 +370,32 @@ async function initializeEngine(snapshots: IDBDatabase | null, snapshot: Snapsho
         await snapshotTables({ ...state, snapshots }, recoveryKey);
       }
     }
-    if (!columns.some(column => column.name === 'photo_jpeg')) {
+    // Schema v3 adds WebP without changing the JPEG field's meaning; v4 appends
+    // archived_at, where NULL keeps every existing bean active. Retain each original
+    // snapshot before any ALTER or future IndexedDB write. Every copy is durable
+    // before the first ALTER, and all pending ALTERs commit together: a failed copy
+    // or ALTER leaves the entry schema, which the release being upgraded from opens.
+    const has = (name: string) => columns.some(column => column.name === name);
+    for (const [needed, key, feature] of [
+      [restored.legacyWebP || !has('photo_webp'), 'schema-v2-before-webp', 'WebP photo support'],
+      [restored.legacyArchive || !has('archived_at'), 'schema-v3-before-archive', 'Archived bean support'],
+    ] as const) {
+      if (!needed) continue;
+      if (!snapshots) throw new DatabaseStartupError(`${feature} needs a recovery copy. Restore storage access and reload; your saved data has been kept.`);
+      if (await readRecord(snapshots, key) === undefined) {
+        if (storage === 'indexeddb' && snapshot) await storeRecord(snapshots, key, snapshot);
+        else await snapshotTables({ ...state, snapshots }, key);
+      }
+    }
+    const additions = [['photo_jpeg', 'VARCHAR'], ['photo_webp', 'VARCHAR'], ['archived_at', 'TIMESTAMP']].filter(([name]) => !has(name));
+    if (additions.length) {
       await connection.query('BEGIN TRANSACTION');
       try {
-        await connection.query('ALTER TABLE beans ADD COLUMN photo_jpeg VARCHAR');
+        for (const [name, type] of additions) await connection.query(`ALTER TABLE beans ADD COLUMN ${name} ${type}`);
         await connection.query('COMMIT');
       } catch (error) {
         await connection.query('ROLLBACK');
         throw error;
-      }
-    }
-    // Schema v3 adds WebP without changing the JPEG field's meaning.
-    // Retain the original snapshot before ALTER or any future IndexedDB write.
-    if (restored.legacyWebP || !columns.some(column => column.name === 'photo_webp')) {
-      if (!snapshots) throw new DatabaseStartupError('WebP photo support needs a recovery copy. Restore storage access and reload; your saved data has been kept.');
-      const key = 'schema-v2-before-webp';
-      if (await readRecord(snapshots, key) === undefined) {
-        if (storage === 'indexeddb' && snapshot) await storeRecord(snapshots, key, snapshot);
-        else await snapshotTables({ ...state, snapshots }, key);
-      }
-      if (!columns.some(column => column.name === 'photo_webp')) {
-        await connection.query('BEGIN TRANSACTION');
-        try {
-          await connection.query('ALTER TABLE beans ADD COLUMN photo_webp VARCHAR');
-          await connection.query('COMMIT');
-        } catch (error) {
-          await connection.query('ROLLBACK');
-          throw error;
-        }
-      }
-    }
-    // Schema v4 appends archived_at; NULL keeps every existing bean active.
-    // As for v3, retain the original snapshot before ALTER or any future write.
-    if (restored.legacyArchive || !columns.some(column => column.name === 'archived_at')) {
-      if (!snapshots) throw new DatabaseStartupError('Archived bean support needs a recovery copy. Restore storage access and reload; your saved data has been kept.');
-      const key = 'schema-v3-before-archive';
-      if (await readRecord(snapshots, key) === undefined) {
-        if (storage === 'indexeddb' && snapshot) await storeRecord(snapshots, key, snapshot);
-        else await snapshotTables({ ...state, snapshots }, key);
-      }
-      if (!columns.some(column => column.name === 'archived_at')) {
-        await connection.query('BEGIN TRANSACTION');
-        try {
-          await connection.query('ALTER TABLE beans ADD COLUMN archived_at TIMESTAMP');
-          await connection.query('COMMIT');
-        } catch (error) {
-          await connection.query('ROLLBACK');
-          throw error;
-        }
       }
     }
     const migratedPhotos = await migrateJPEGPhotos(state, snapshots);
@@ -562,6 +540,17 @@ export class EditConflictError extends Error {
   constructor() { super('This record changed or was deleted while you were editing. Your draft is kept. Cancel and reopen the record to review its current values before saving.'); }
 }
 
+/** New brews belong to active beans; archived history stays read-only in Bean Manager. */
+export class ArchivedBeanError extends Error {
+  constructor() { super('This bean was archived, so nothing was saved. Your entries are still here: choose an active bean, or unarchive this one in Bean Manager, then save again.'); }
+}
+
+/** Checked inside the serialized write, so no archive change can interleave. */
+async function assertActiveBean(state: Database, beanId: string): Promise<void> {
+  const [bean] = await queryRows<{ archived: boolean }>(state.connection, 'SELECT archived_at IS NOT NULL AS archived FROM beans WHERE id = ?', [beanId]);
+  if (bean?.archived) throw new ArchivedBeanError();
+}
+
 export class CommittedWriteError extends Error {
   constructor(cause: unknown) {
     super('The change is already in your collection, but storage could not be confirmed. Do not submit it again. Export a backup from IO before closing this tab.', { cause });
@@ -594,9 +583,12 @@ async function write<T>(state: Database, sql: string, params: SQLValue[]): Promi
   return rows[0];
 }
 
-export function getBeans(): Promise<Bean[]> {
+/** `archivedFirst` lists archived beans newest first by their full-precision archive
+ * time, then active beans in the usual creation order. The qualified column avoids
+ * the millisecond display alias of the same name, which ORDER BY would bind first. */
+export function getBeans(options: { archivedFirst?: boolean } = {}): Promise<Bean[]> {
   return withDatabase(({ connection }) => queryRows<Bean>(connection,
-    `SELECT ${beanColumns} FROM beans ORDER BY created_at DESC, id DESC`));
+    `SELECT ${beanColumns} FROM beans ORDER BY ${options.archivedFirst ? 'beans.archived_at DESC NULLS LAST, ' : ''}created_at DESC, id DESC`));
 }
 
 type BeanInput = { name: string; roast_date?: string | null; freeze_date?: string | null; photo_jpeg?: string | null; photo_webp?: string | null };
@@ -708,12 +700,15 @@ export function addBrewSession(input: Omit<BrewSession, 'id' | 'brewed_at' | 'be
     input.yield_g, input.tds_pct, input.extraction_pct]) {
     if (value !== null && !Number.isFinite(value)) return Promise.reject(new Error('Measurements must be finite numbers.'));
   }
-  return withDatabase((state) => write<BrewSession>(state,
+  return withDatabase(async (state) => {
+    await assertActiveBean(state, input.bean_id);
+    return write<BrewSession>(state,
     `INSERT INTO brew_sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       RETURNING id, bean_id, strftime(brewed_at, '%Y-%m-%dT%H:%M:%S.%gZ') AS brewed_at,
         dose_g, water_g, time_str, temp_c, grind_um, comment, yield_g, tds_pct, extraction_pct`,
     [crypto.randomUUID(), input.bean_id, new Date().toISOString(), input.dose_g, input.water_g,
-      input.time_str, input.temp_c, input.grind_um, input.comment, input.yield_g, input.tds_pct, input.extraction_pct]));
+      input.time_str, input.temp_c, input.grind_um, input.comment, input.yield_g, input.tds_pct, input.extraction_pct]);
+  });
 }
 
 /** Update in place so IDs and bean history links survive editing. */
@@ -726,6 +721,8 @@ export function updateBrewSession(id: string, input: Omit<BrewSession, 'id' | 'b
     const [existing] = await queryRows<BrewSession>(state.connection, `SELECT ${sessionColumns} FROM brew_sessions s JOIN beans b ON b.id = s.bean_id WHERE s.id = ?`, [id]);
     if (original && (!existing || hasChanged(existing, original))) throw new EditConflictError();
     if (!existing) throw new Error('This brew session no longer exists.');
+    // A session may keep its own archived bean, but never move to an archived one.
+    if (input.bean_id !== existing.bean_id) await assertActiveBean(state, input.bean_id);
     return write<BrewSession>(state,
       `UPDATE brew_sessions SET bean_id = ?, brewed_at = COALESCE(?::TIMESTAMP, brewed_at), dose_g = ?, water_g = ?,
         time_str = ?, temp_c = ?, grind_um = ?, comment = ?, yield_g = ?, tds_pct = ?, extraction_pct = ?

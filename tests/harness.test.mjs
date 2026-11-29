@@ -17,6 +17,7 @@ test('routine runs select Safari only; Firefox and profiling require explicit op
   const defaults = selectSuites(all);
   assert.ok(defaults.some(suite => suite.id === 'upgrade-legacy-safari'));
   assert.ok(defaults.some(suite => suite.id === 'upgrade-jpeg-safari'));
+  assert.ok(defaults.some(suite => suite.id === 'upgrade-archive-safari'));
   assert.ok(defaults.some(suite => suite.id === 'offline-safari'));
   assert.ok(defaults.some(suite => suite.id === 'python-roundtrip-safari'));
   assert.ok(defaults.every(suite => !suite.browser || suite.browser === 'safari'));
@@ -63,7 +64,7 @@ test('a missing registered entry is a coverage failure', t => {
 
 test('registered opt-in matrix retains both persistence backends and historical/recent upgrades', () => {
   for (const browser of ['safari', 'firefox']) {
-    for (const id of ['db', 'production', 'review', 'photos', 'backups', 'drive', 'authorization', 'diagnostics', 'isolation', 'offline', 'upgrade-legacy', 'upgrade-jpeg', 'upgrade-recent']) {
+    for (const id of ['db', 'production', 'review', 'photos', 'backups', 'drive', 'authorization', 'diagnostics', 'isolation', 'offline', 'upgrade-legacy', 'upgrade-jpeg', 'upgrade-archive', 'upgrade-recent']) {
       assert.ok(registeredSuites.some(suite => suite.id === `${id}-${browser}`), `${id}-${browser}`);
     }
   }

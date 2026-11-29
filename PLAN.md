@@ -3777,9 +3777,8 @@ substantiate findings and preserve an honest record of inspection and sign-off.
 
 ## Stage 72: Archive Finished Beans Out of Daily Views
 
-- [ ] **Status:** Implemented 2026-11-29; build, inventory and focused Safari/Firefox
-  checks passed, except environment-blocked gates listed under Verification
-  (locked-screen Safari swipe suite, a pre-existing scrollbar geometry failure).
+- [ ] **Status:** Implemented 2026-11-29 (`4de96ea`); review REV-20261129-01
+  findings F1–F5 implemented and awaiting reviewer recheck (see Review remediation).
 
 ### Goal
 
@@ -3953,3 +3952,67 @@ IO and backups always include archived beans, their sessions and archived state.
   scrollbars. It is environmental and unrelated to this change.
 - Unverified: full suite (test-runner handoff), physical iPhone/iPad swipe feel
   and Home Screen lifecycle, live Google Drive and the deployed host.
+
+### Review remediation — REV-20261129-01 (2026-11-29)
+
+Independent review of `4de96ea` ([REVIEW.md](REVIEW.md)) requested changes.
+Causes and corrected requirements:
+
+1. **F1 (P1), failed direct upgrade locked out the older release.** Each additive
+   column committed in its own transaction after its own recovery copy, so a
+   failed archive copy or ALTER left an already committed `photo_webp` that the
+   pre-WebP release rejects. Requirement: store every pending recovery copy before
+   the first ALTER, then add all missing bean columns in one transaction. A failed
+   copy or ALTER leaves the entry schema openable by the release upgraded from.
+2. **F2 (P2), a draft could save against a bean archived while open.** The insert
+   only required the bean to exist, and returning to the tab revalidated the
+   picker only after the feed read. Requirement: new sessions (and sessions moved
+   to another bean) reject an archived bean inside the serialized write with
+   `ArchivedBeanError`, keeping the draft. A visible draft's picker revalidation
+   starts first and locks Save synchronously; an expired selection is cleared
+   with an explanation.
+3. **F3 (P2), archive bypassed the stale-record check.** Archive and Unarchive pass
+   the rendered bean as the original. A conflict refreshes the list, keeps the
+   archived state unchanged and shows the message on the current card.
+4. **F4 (P2), the recent baseline became schema v4.** `HEAD` now contains the
+   archive schema. A pinned `upgrade-archive-<browser>` baseline at `1c1bfcc`
+   covers v3→v4; the archive faults run for every pre-archive baseline, and a
+   previous build that already has `archived_at` must create no archive copy.
+5. **F5 (P3), archived order used millisecond strings.** The Archived view now
+   uses SQL order on the stored timestamp. An unqualified `ORDER BY archived_at`
+   bound to the millisecond display alias of the same name, so the column is
+   qualified as `beans.archived_at`.
+
+Acceptance: each finding's reviewer criterion passes in maintained checks:
+direct v2→v4 OPFS copy and ALTER faults reopen in `3046c70`; a held picker/feed
+read keeps the session count unchanged and allows another active bean; a stale
+renamed card leaves its state intact and shows the current name; a clean
+checkout's `upgrade-archive` seeds v3 and verifies its recovery; imported
+`.123100`/`.123900` archive times display B, A.
+
+Verification — 2026-11-29 (implementer self-check; independent recheck pending):
+
+- An in-memory probe on the pinned DuckDB-Wasm 1.33.1-dev57.0 confirmed that
+  adding all three bean columns in one transaction rolls back to the v1 shape with
+  rows unchanged, and commits with microseconds, foreign keys and updates intact.
+- `uv run npm run build`, `test:inventory`, `test:harness` (11/11, including the
+  new `upgrade-archive` registration) and `git diff --check` passed.
+- Passed in `.cache/test-runs/2026-11-29T10-06-15.300Z-65490`: Safari `photos`,
+  `backups`, `offline`, `upgrade-legacy`, `upgrade-jpeg`, `upgrade-archive`,
+  `upgrade-recent`; Firefox `upgrade-jpeg` (the reviewer's direct v2→v4 OPFS copy
+  and ALTER faults reopening in `3046c70`), `upgrade-archive`, `upgrade-recent`.
+  `upgrade-legacy-firefox` first failed because a photo ALTER fault (now after all
+  copies) pre-stored the archive copy, so the archive copy fault could not
+  trigger; faults now run copies first, then ALTERs. Rerun
+  `…2026-11-29T10-14-10.418Z-67826`: `upgrade-legacy` passed in both browsers.
+- `review-safari` passed its synthetic bean swipes (192px settle and overscroll)
+  but stopped at the trusted native-pointer step: no native event reached Safari
+  while the user was working in another app (`document.hasFocus()` false). The
+  remaining review checks then ran through a one-off `withCurrentBuild` runner:
+  the archive check (with F2/F3/F5 regressions and 320/393px geometry) passed in
+  Safari; every later check passed in headless Firefox/OPFS except the known
+  `session-filter` adapter gap. Safari's trusted-pointer swipe remains unverified.
+- Not changed here and recorded for the reviewer: a JPEG conversion failure after
+  the schema commit (Stage 54 behavior) still leaves a pre-WebP release unable to
+  open the upgraded schema; `ORDER BY created_at` likewise binds to its
+  millisecond alias, so sub-millisecond creation ties fall back to `id`.

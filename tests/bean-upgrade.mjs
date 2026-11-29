@@ -77,41 +77,36 @@ try {
     // Recent previous builds already migrated photos. Inject migration failures
     // only for legacy fixtures that actually require that migration.
     const needsPhotoMigration = seeded.beans.some(bean => !('photo_jpeg' in bean));
-    for (const failure of needsPhotoMigration ? (mode === 'opfs' ? ['copy', 'alter'] : ['copy']) : []) {
-      faults.failPhotoMigration = failure;
-      await api('/url', {url:base});
-      await waitFor(`document.querySelector('.startup-status[role="alert"]')`);
-      assert.equal(await evaluate('return (await getDB()).getStorageMode();'), null);
-      faults.failPhotoMigration = '';
-      faults.build = 'previous';
-      await api('/refresh', {}); await ready();
-      assert.deepEqual(await evaluate('const db=await getDB();return {beans:await db.getBeans(),sessions:await db.getBrewSessions()};'), {beans:seeded.beans,sessions:seeded.sessions});
-      await evaluate('await (await getDB()).closeDB();');
-      await api('/url', {url:'about:blank'});
-      faults.build = 'candidate';
-    }
-    faults.failPhotoMigration = '';
-    // The pre-archive build opens the same storage after a failed archive upgrade.
-    // Older baselines commit their photo migrations first, so only the recent one applies.
-    const needsOnlyArchiveMigration = seeded.beans.every(bean => 'photo_webp' in bean && !('archived_at' in bean));
-    for (const failure of needsOnlyArchiveMigration ? (mode === 'opfs' ? ['copy', 'alter'] : ['copy']) : []) {
-      faults.failArchiveMigration = failure;
+    // Every pre-archive build reopens its unchanged storage after a failed archive
+    // upgrade: recovery copies precede one combined ALTER, including direct v1/v2 upgrades.
+    const predatesArchive = !('archived_at' in seeded.bean);
+    // Copies are immutable and kept after a failed attempt, and every copy precedes
+    // the combined ALTER. Inject both copy failures before either ALTER failure so
+    // each fault meets a copy it still has to write (REV-20261129-01-F1).
+    const injected = [
+      ...(needsPhotoMigration ? [['failPhotoMigration', 'copy']] : []),
+      ...(predatesArchive ? [['failArchiveMigration', 'copy']] : []),
+      ...(mode === 'opfs' && needsPhotoMigration ? [['failPhotoMigration', 'alter']] : []),
+      ...(mode === 'opfs' && predatesArchive ? [['failArchiveMigration', 'alter']] : []),
+    ];
+    for (const [fault, failure] of injected) {
+      faults[fault] = failure;
       await api('/url', {url:base});
       await waitFor(`document.querySelector('.startup-status[role="alert"]')`).catch(async error => {
-        const page = await evaluate(`return {injected:'__failArchiveMigration' in window,mode:(await getDB())?.getStorageMode?.() ?? null,
+        const page = await evaluate(`return {mode:(await getDB())?.getStorageMode?.() ?? null,
           status:document.querySelector('.startup-status')?.textContent ?? null,columns:await (await getDB())?.exportData?.('csv').then(files=>new TextDecoder().decode(files[0].data).split('\\n')[0],()=>null)};`).catch(String);
-        throw new Error(`Archive ${failure} fault did not stop startup: ${JSON.stringify(page)}`, {cause:error});
+        throw new Error(`${fault} ${failure} fault did not stop startup: ${JSON.stringify(page)}`, {cause:error});
       });
       assert.equal(await evaluate('return (await getDB()).getStorageMode();'), null);
-      faults.failArchiveMigration = '';
+      faults[fault] = '';
       faults.build = 'previous';
       await api('/refresh', {}); await ready();
-      assert.deepEqual(await evaluate('const db=await getDB();return {beans:await db.getBeans(),sessions:await db.getBrewSessions()};'), {beans:seeded.beans,sessions:seeded.sessions}, 'failed archive '+failure+' keeps the previous build working');
+      assert.deepEqual(await evaluate('const db=await getDB();return {beans:await db.getBeans(),sessions:await db.getBrewSessions()};'), {beans:seeded.beans,sessions:seeded.sessions}, `${fault} ${failure} keeps the previous build working`);
       await evaluate('await (await getDB()).closeDB();');
       await api('/url', {url:'about:blank'});
       faults.build = 'candidate';
     }
-    faults.failArchiveMigration = '';
+    faults.failPhotoMigration = faults.failArchiveMigration = '';
     await api('/url', {url:base}); await ready();
     await evaluate(`const reg = await navigator.serviceWorker.getRegistration(); await reg.update();
       const worker = reg.installing || reg.waiting;
@@ -152,7 +147,8 @@ try {
         const store=await new Promise((resolve,reject)=>{const r=indexedDB.open('coffeos-snapshots',1);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
         const record=await new Promise((resolve,reject)=>{const r=store.transaction('snapshots').objectStore('snapshots').get('schema-v3-before-archive');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
         store.close();return record?await db.hashBackupContents(record):null;`);
-      assert.equal(archiveRecovery,hashes[1],'schema-v3-before-archive retains the pre-upgrade collection');
+      if(predatesArchive) assert.equal(archiveRecovery,hashes[1],'schema-v3-before-archive retains the pre-upgrade collection');
+      else assert.equal(archiveRecovery,null,'a build that already has archived beans needs no archive recovery copy');
     }
     for (const backup of seeded.backups) {
       await evaluate(`await (await getDB()).importData(${JSON.stringify(backup)}.map(f => ({...f, data:new Uint8Array(f.data)})),{preserveLegacyPhotos:true,preserveLegacyText:true});`);

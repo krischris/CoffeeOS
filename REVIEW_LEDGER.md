@@ -27,6 +27,7 @@ even when a later fix is signed off.
 | Review/event | Base (exclusive) | Head (inclusive) | Coverage/scope | Decision/sign-off | Evidence |
 | --- | --- | --- | --- | --- | --- |
 | LEGACY-20261029 (imported 2026-10-30) | ROOT | deaa0d068a927db543707f394f1cea263f4102fe | Inferred legacy; beginning through Stage 52 offline completion | Historical fixes and desktop acceptance recorded; independent sign-off not inferred | [Original review](docs/code-review-2026-10-28.md), [follow-up review](docs/remediation-followup-review-2026-10-28.md), [updated handover](docs/remediation-handover-2026-10-28.md) |
+| REV-20261129-01 · 2026-11-29 · Codex (GPT-6) | 1c1bfccc2a8de4e7a49a9b9669e5dd0a8971df2e | 4de96eae8b4f74c6e7664b0232caaa6581ac92db | Independent committed range, complete for the single requested bean archive commit. A 13-commit gap follows the legacy boundary. | Changes requested, five open findings, sign-off withheld | [Review](REVIEW.md) |
 
 ## Legacy boundary evidence
 

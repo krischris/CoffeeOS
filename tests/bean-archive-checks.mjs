@@ -145,6 +145,91 @@ export async function checkBeanArchiving({sync, evaluate, waitFor, api, state, o
   await sync(`document.querySelector('#add-bean-toggle').click();`);
   await evaluate(`await (await getDB()).deleteBean(${JSON.stringify(added.id)});`);
 
+  // REV-20261129-01-F5: archive order uses the stored microsecond timestamps. Both
+  // values display as .123Z; B was archived later, although A was created later.
+  await evaluate(`const csv='id,name,roast_date,freeze_date,created_at,archived_at\\n'+
+      'precision-a,Archived earlier,\\\\N,\\\\N,2026-02-02T00:00:00.000000Z,2026-03-03T00:00:00.123100Z\\n'+
+      'precision-b,Archived later,\\\\N,\\\\N,2026-01-01T00:00:00.000000Z,2026-03-03T00:00:00.123900Z\\n';
+    await (await getDB()).importData([{target:'beans',name:'beans.csv',data:new TextEncoder().encode(csv)}]);`);
+  await openBeans(); await idle();
+  if ((await view()).pressed === 'false') await toggle();
+  const precise = (await view()).ids.filter(id => id.startsWith('precision-'));
+  assert.deepEqual(precise, ['precision-b', 'precision-a'], 'archived view orders by full-precision archive time');
+  await toggle();
+  await evaluate(`const db=await getDB();await db.deleteBean('precision-a');await db.deleteBean('precision-b');`);
+
+  // REV-20261129-01-F3: a stale card cannot archive a bean changed elsewhere (as by
+  // an IO import while the old card is still shown).
+  await openBeans(); await idle();
+  await evaluate(`const db=await getDB();const current=(await db.getBeans()).find(item=>item.id===${JSON.stringify(other.id)});
+    await db.updateBean(current.id,{...current,name:'Renamed elsewhere'},current);`);
+  await swipe(other.id, 100);
+  await sync(`document.querySelector('${card(other.id)} .bean-archive').click();`);
+  await waitFor(`document.querySelector('${card(other.id)} h3')?.textContent==='Renamed elsewhere' && !document.querySelector('${card(other.id)} .form-error').hidden && document.querySelector('.bean-list').getAttribute('aria-busy')==='false'`);
+  assert.match(await sync(`return document.querySelector('${card(other.id)} .form-error').textContent;`), /Nothing was archived/);
+  assert.equal((await state()).beans.find(item => item.id === other.id).archived_at, null, 'stale archive leaves the record active');
+  assert.equal((await view()).message, '', 'no success message names the stale record');
+  await swipe(other.id, 100);
+  await press(other.id, '.bean-archive');
+  assert.equal((await view()).message, 'Archived Renamed elsewhere. Open Archived to see it again.', 'retry uses the current record');
+  await evaluate(`const db=await getDB();await db.setBeanArchived(${JSON.stringify(other.id)},false);
+    const current=(await db.getBeans()).find(item=>item.id===${JSON.stringify(other.id)});
+    await db.updateBean(current.id,{...current,name:${JSON.stringify(other.name)}},current);`);
+
+  // REV-20261129-01-F2: a brew draft never saves against a bean archived while open.
+  const sessionCount = (await state()).sessions.length;
+  const draftView = () => sync(`const select=document.querySelector('#session-bean'),error=document.querySelector('.session-form .form-error');return {
+    value:select.value,options:[...select.options].map(option=>option.value),dose:document.querySelector('.session-form [name="dose_g"]').value,
+    alert:error.hidden?null:error.textContent,saveDisabled:document.querySelector('.save-session').disabled,busy:document.querySelector('.session-form').getAttribute('aria-busy')};`);
+  const choose = id => sync(`const select=document.querySelector('#session-bean');select.value=${JSON.stringify(id)};select.dispatchEvent(new Event('change',{bubbles:true}));`);
+  const formIdle = () => waitFor(`document.querySelector('.session-form').getAttribute('aria-busy')==='false'`);
+  await sync(`document.querySelector('#tab-brew-controller').click();`); await feedIdle();
+  await sync(`document.querySelector('.new-session').click();`); await formIdle();
+  await choose(bean.id);
+  await sync(`document.querySelector('.session-form [name="dose_g"]').value='18.5';`);
+  // An in-flight save whose picker still lists the bean is rejected by the database write.
+  await evaluate(`await (await getDB()).setBeanArchived(${JSON.stringify(bean.id)},true);`);
+  await sync(`document.querySelector('.session-form').requestSubmit();`);
+  await waitFor(`!document.querySelector('.session-form .form-error').hidden && document.querySelector('.session-form').getAttribute('aria-busy')==='false'`);
+  let draft = await draftView();
+  assert.deepEqual([draft.value, draft.options.includes(bean.id), draft.dose, draft.saveDisabled], ['', false, '18.5', false], 'draft kept; archived bean dropped');
+  assert.match(draft.alert, /archived/);
+  assert.equal((await state()).sessions.length, sessionCount, 'no session saved for the archived bean');
+  assert.match(await evaluate(`try{await (await getDB()).addBrewSession({bean_id:${JSON.stringify(bean.id)},dose_g:null,water_g:null,time_str:null,temp_c:null,
+    grind_um:null,comment:null,yield_g:null,tds_pct:null,extraction_pct:null});return 'saved';}catch(error){return error.message;}`), /archived/);
+  // Returning to the tab: Save locks before the held picker and feed reads complete.
+  await evaluate(`await (await getDB()).setBeanArchived(${JSON.stringify(bean.id)},false);`);
+  await openBeans(); await idle();
+  await sync(`document.querySelector('#tab-brew-controller').click();`); await formIdle(); await feedIdle();
+  await choose(bean.id);
+  await sync(`document.querySelector('.session-form .form-error').hidden=true;`);
+  assert.deepEqual([(await draftView()).value, (await draftView()).alert], [bean.id, null]);
+  await openBeans(); await idle();
+  await swipe(bean.id, 100);
+  await press(bean.id, '.bean-archive');
+  await sync(`window.__brewReads=[];window.__prepare=window.__testConnection.prototype.prepare;
+    window.__testConnection.prototype.prepare=function(sql){const run=()=>window.__prepare.call(this,sql);
+      return /FROM beans ORDER BY|archived_at IS NULL/.test(sql)?new Promise(resolve=>window.__brewReads.push(()=>resolve(run()))):run();};`);
+  try {
+    await sync(`document.querySelector('#tab-brew-controller').click();`);
+    draft = await draftView();
+    assert.deepEqual([draft.saveDisabled, draft.busy], [true, 'true'], 'Save locks as soon as the visible draft needs revalidation');
+    await sync(`document.querySelector('.session-form').requestSubmit();`);
+  } finally {
+    await sync(`window.__testConnection.prototype.prepare=window.__prepare;for(const release of window.__brewReads)release();`);
+  }
+  await formIdle(); await feedIdle();
+  draft = await draftView();
+  assert.deepEqual([draft.value, draft.options.includes(bean.id), draft.dose, draft.saveDisabled], ['', false, '18.5', false]);
+  assert.match(draft.alert, /selected bean was archived/);
+  assert.equal((await state()).sessions.length, sessionCount, 'submitting during revalidation saves nothing');
+  await choose(other.id);
+  await sync(`document.querySelector('.session-form').requestSubmit();`);
+  await waitFor(`document.querySelector('.session-form').hidden && document.querySelector('.save-message').textContent==='Session saved.'`);
+  const saved = (await state()).sessions.filter(item => !original.sessions.some(old => old.id === item.id));
+  assert.deepEqual(saved.map(item => [item.bean_id, item.dose_g]), [[other.id, 18.5]], 'the kept draft saves with another active bean');
+  await evaluate(`const db=await getDB();await db.deleteBrewSession(${JSON.stringify(saved[0].id)});await db.setBeanArchived(${JSON.stringify(bean.id)},false);`);
+
   if (!process.env.TEST_FIREFOX) {
     // Phone widths: header toggle and both right-swipe actions fit without overflow.
     await openBeans(); await idle();
@@ -192,6 +277,6 @@ export async function checkBeanArchiving({sync, evaluate, waitFor, api, state, o
   }
   assert.deepEqual(await state(), original, 'archive workflow leaves every record exact');
   assert.deepEqual(await csv(), originalCSV, 'archive workflow leaves exported CSV bytes exact');
-  console.log('PASS archive/unarchive via swipe and menu, exclusive Archived view and counts, Brew Controller exclusion, archived edit/history/fill, add-from-archive, phone layout'
+  console.log('PASS archive/unarchive via swipe and menu, exclusive Archived view and counts, Brew Controller exclusion, archived edit/history/fill, add-from-archive, microsecond archive order, stale-card conflicts, archived-bean draft rejection/revalidation, phone layout'
     + (process.env.TEST_FIREFOX ? '' : ' (320px/393px Safari geometry)') + ' and exact records');
 }

@@ -23,7 +23,10 @@ separate old/candidate installations. Do not bypass that check.
 
 The maintained matrix also pins pre-WebP revision
 `3046c70175be042f50d15facda44a4c9191b95f9` (`upgrade-jpeg-safari` and
-`upgrade-jpeg-firefox`) and selects `HEAD` for recent-build upgrades. Fixture
+`upgrade-jpeg-firefox`), pre-archive schema-v3 revision
+`1c1bfccc2a8de4e7a49a9b9669e5dd0a8971df2e` (`upgrade-archive-<browser>`) and
+selects `HEAD` for recent-build upgrades. `HEAD` can already contain the newest
+schema, so it never stands in for a pinned migration baseline. Fixture
 setup uses each previous build's public APIs: schema-v1 has no photo/recovery
 support, historical whitespace/damaged-photo imports use explicit preservation
 options, and overwriting a valid archive creates the prior immutable recovery.
@@ -73,14 +76,16 @@ once extracted from IndexedDB; there is no automatic destructive rollback UI.
 Future migrations must preserve their own recovery copy and repeat these checks.
 
 Stage 72 introduces schema v4: nullable `beans.archived_at` (NULL = active).
-Startup retains `schema-v3-before-archive` before the OPFS ALTER, or before the
-first write after restoring an older IndexedDB snapshot. Only the `recent`
-baseline (the pre-archive build) injects the archive copy failure and, on OPFS,
-the post-ALTER failure, then reopens the previous build to compare all records:
-older baselines first commit their photo migrations, which their own builds
-cannot reopen. Every baseline checks that upgraded beans start active, the
-recovery copy's content hash equals the previous build's Parquet export where
-that export has photo columns, and archive/unarchive persists across reload.
+Startup stores every pending recovery copy, including `schema-v3-before-archive`,
+before the first OPFS ALTER (or the first write after restoring an older
+IndexedDB snapshot), then commits all missing bean columns in one transaction.
+Every baseline that predates archiving (schema-v1, pre-WebP and pre-archive)
+injects the archive copy failure and, on OPFS, the post-ALTER failure, then
+reopens the previous build to compare all records (REV-20261129-01-F1). Every
+baseline checks that upgraded beans start active and that archive/unarchive
+persists across reload. Where the previous export has photo columns, the
+recovery copy's content hash equals it; a previous build that already has
+`archived_at` (such as a later `HEAD`) must create no archive recovery copy.
 
 Metadata access is now required before opening any dataset. Older empty
 IndexedDB installs that have a backend marker but no snapshot are conservatively

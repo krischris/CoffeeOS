@@ -1,4 +1,4 @@
-import { CommittedWriteError, EditConflictError, DatabaseRuntimeError, addBrewSession, updateBrewSession, deleteBrewSession, getBeans, getBrewSessions } from '../db';
+import { ArchivedBeanError, CommittedWriteError, EditConflictError, DatabaseRuntimeError, addBrewSession, updateBrewSession, deleteBrewSession, getBeans, getBrewSessions } from '../db';
 import type { BrewSession } from '../types';
 import { createBrewingChart } from './brewingChart';
 import { stabilizeEditorViewport } from './editorViewport';
@@ -299,6 +299,9 @@ export function createBrewController(container: HTMLElement, options: {
 
   async function refresh(showLoading = true): Promise<void> {
     const version = ++refreshVersion;
+    // Revalidate a visible draft first: loadBeans locks Save synchronously, so a
+    // bean archived or deleted elsewhere cannot be submitted while the feed loads.
+    const picker = !form.hidden && !saving ? loadBeans() : null;
     list.setAttribute('aria-busy', 'true');
     listStatus.textContent = showLoading ? 'Loading sessions…' : '';
     listError.hidden = true;
@@ -326,7 +329,7 @@ export function createBrewController(container: HTMLElement, options: {
         filterBean.disabled = false;
       }
     }
-    if (version === refreshVersion && !form.hidden && !saving) await loadBeans();
+    await picker;
   }
 
   async function loadBeans(): Promise<void> {
@@ -345,7 +348,12 @@ export function createBrewController(container: HTMLElement, options: {
       const beans = allBeans.filter(item => !item.archived_at || item.id === editing?.bean_id);
       bean.replaceChildren(new Option('Select a bean', ''));
       bean.append(...beans.map(item => new Option(item.name, item.id)));
-      bean.value = selected;
+      const expired = selected !== '' && !beans.some(item => item.id === selected);
+      bean.value = expired ? '' : selected;
+      if (expired && !editing) {
+        error.textContent = `The selected bean was ${allBeans.some(item => item.id === selected) ? 'archived' : 'deleted'}. Your entries are still here: choose ${allBeans.some(item => item.id === selected) ? 'an active' : 'another'} bean to save this session.`;
+        error.hidden = false;
+      }
       noBeansText.textContent = allBeans.length ? 'All your beans are archived. Add a bean or unarchive one in Bean Manager.'
         : 'Add a bean in Bean Manager before logging your first brew session.';
       noBeans.hidden = beans.length > 0;
@@ -430,6 +438,7 @@ export function createBrewController(container: HTMLElement, options: {
   });
 
   async function save(): Promise<void> {
+    let revalidate = false;
     saving = true;
     input('brewed_at').disabled = true;
     fieldset.disabled = true;
@@ -458,8 +467,10 @@ export function createBrewController(container: HTMLElement, options: {
         await Promise.all([refresh(), options.onSaved()]);
         return;
       }
-      error.textContent = (failure instanceof EditConflictError || failure instanceof DatabaseRuntimeError) ? failure.message : 'Your session could not be saved. Your entries are still here; please try again.';
+      error.textContent = (failure instanceof EditConflictError || failure instanceof DatabaseRuntimeError || failure instanceof ArchivedBeanError) ? failure.message : 'Your session could not be saved. Your entries are still here; please try again.';
       error.hidden = false;
+      // The bean was archived after the picker loaded: drop it and keep the draft.
+      revalidate = failure instanceof ArchivedBeanError;
       return;
     } finally {
       saving = false;
@@ -468,6 +479,7 @@ export function createBrewController(container: HTMLElement, options: {
       saveButton.disabled = false;
       cancel.disabled = false;
       saveButton.textContent = editing ? 'Save Changes' : 'Save Session';
+      if (revalidate) void loadBeans();
     }
     showFeed();
     message.textContent = 'Session saved.';

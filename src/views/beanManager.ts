@@ -424,7 +424,8 @@ export function createBeanManager(container: HTMLElement): { refresh: () => Prom
     listStatus.textContent = 'Loading beans…';
     listError.hidden = true;
     try {
-      const [beans, counts] = await Promise.all([getBeans(), getBeanSessionCounts()]);
+      // Archive order comes from the stored microsecond timestamps, not display strings.
+      const [beans, counts] = await Promise.all([getBeans({ archivedFirst: true }), getBeanSessionCounts()]);
       if (version !== refreshVersion) return;
       loaded = { beans, counts: new Map(counts.map(row => [row.bean_id, row.count])) };
       render();
@@ -441,12 +442,22 @@ export function createBeanManager(container: HTMLElement): { refresh: () => Prom
 
   async function changeArchived(bean: Bean): Promise<void> {
     const archived = !bean.archived_at;
-    try { await setBeanArchived(bean.id, archived); }
+    // The rendered bean is the original: a record changed elsewhere (for example
+    // by an import) is never archived or announced under its stale details.
+    try { await setBeanArchived(bean.id, archived, bean); }
     catch (failure) {
       if (failure instanceof CommittedWriteError) {
         await refresh();
         collectionWarning.textContent = 'The change was applied, but storage could not be confirmed. Export a backup from IO before closing this tab.';
         collectionWarning.hidden = false;
+        return;
+      }
+      if (failure instanceof EditConflictError) {
+        await refresh();
+        const text = `This bean changed or was removed since it was shown. Nothing was ${archived ? 'archived' : 'unarchived'}. Review its current details, then try again.`;
+        const current = list.querySelector<HTMLElement>(`.bean-card[data-bean-id="${CSS.escape(bean.id)}"] .form-error`);
+        if (current) { current.textContent = text; current.hidden = false; }
+        else { collectionWarning.textContent = text; collectionWarning.hidden = false; }
         return;
       }
       throw failure;
@@ -460,8 +471,7 @@ export function createBeanManager(container: HTMLElement): { refresh: () => Prom
   function render(): void {
     if (!loaded) return;
     const { beans, counts } = loaded;
-    const archivedBeans = beans.filter(bean => bean.archived_at)
-      .sort((a, b) => a.archived_at! < b.archived_at! ? 1 : a.archived_at! > b.archived_at! ? -1 : 0);
+    const archivedBeans = beans.filter(bean => bean.archived_at);
     const visible = showArchived ? archivedBeans : beans.filter(bean => !bean.archived_at);
     const expanded = list.querySelector<HTMLElement>('.bean-card.is-expanded')?.dataset.beanId;
     list.replaceChildren(...visible.map(bean => renderBean(bean, counts.get(bean.id) ?? 0, () => editBean(bean), async () => {

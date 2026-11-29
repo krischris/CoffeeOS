@@ -46,7 +46,7 @@ override executable locations. The runner does not change the normal browser pro
 | Historical archive, ZIP/Parquet schemas, microseconds, binary64, nulls, photos, Python DEFLATE and malformed archives, candidate round trips | Python/PyArrow plus both browser backup suites |
 | Mocked Drive adapter, authorization, restore/revision races, content fingerprints, diagnostics, removed recovery UI | Both browsers/backends |
 | Production helper isolation/worker update, repository subpath startup/ownership; Safari navigation, writes and reload via built UI | Both browsers |
-| Populated build replacement, exact records, old CSV/Parquet imports, failed upgrades/rollback, locks, editing/deletion | Both browsers; schema-v1, pre-WebP and previous committed `HEAD` |
+| Populated build replacement, exact records, old CSV/Parquet imports, failed upgrades/rollback, locks, editing/deletion | Both browsers; schema-v1, pre-WebP, pre-archive and previous committed `HEAD` |
 | Real offline worker, cold startup, failed/corrupt/quota update, disconnected writes/backups | Both browsers; pinned pre-offline baseline |
 | MVP IndexedDB fallback; dedicated reduced-motion swipe regressions | Opt-in Firefox; reduced-motion checks use a separate profile and no old build |
 | Unique-photo STORE/DEFLATE backup stress | Routine backup suite in each selected browser |
@@ -54,7 +54,8 @@ override executable locations. The runner does not change the normal browser pro
 
 `tests/suites.mjs` defines the runnable entry points and variants. Legacy upgrade
 revision `2ccf66cbf840e9455d54f8b31d57b4df944e3bf6`, pre-WebP revision
-`3046c70175be042f50d15facda44a4c9191b95f9`, recent `HEAD`, and pre-offline
+`3046c70175be042f50d15facda44a4c9191b95f9`, pre-archive revision
+`1c1bfccc2a8de4e7a49a9b9669e5dd0a8971df2e`, recent `HEAD`, and pre-offline
 revision `6ec3ef8` are deliberate baselines. Keep these Git objects in the checkout;
 missing history/dependency installations must fail visibly. If a change spans
 several commits, add the applicable released baseline before handoff. Previous

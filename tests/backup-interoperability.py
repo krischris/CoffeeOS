@@ -10,7 +10,7 @@ from zipfile import ZipFile, ZIP_DEFLATED, ZIP_STORED
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-path = Path(sys.argv[1] if len(sys.argv) > 1 else 'docs/fixtures/example-v4.coffeeos')
+path = Path(sys.argv[1] if len(sys.argv) > 1 else 'docs/fixtures/example-v5.coffeeos')
 output = Path(os.environ.get('TEST_BACKUP_DIR', '.cache/backups'))
 with ZipFile(path) as archive:
     assert sorted(archive.namelist()) == ['beans.parquet', 'brew_sessions.parquet', 'manifest.json']
@@ -29,7 +29,7 @@ for spec in manifest['tables']:
     tables[spec['name']] = {row['id']: row for row in table.to_pylist()}
     for field in table.schema:
         assert field.nullable
-        if field.name in ['created_at', 'brewed_at']:
+        if field.name in ['created_at', 'brewed_at', 'archived_at']:
             assert field.type == pa.timestamp('us')
         elif field.name.endswith('_date'):
             assert field.type == pa.date32()
@@ -45,7 +45,16 @@ assert beans['portable']['name'] == '咖啡 ☕'
 assert beans['portable']['photo_jpeg'] is None
 photo = next(b['photo_webp'] for b in beans.values() if b['name'] == 'Photo')
 assert photo.startswith('data:image/webp;base64,')
-assert manifest['format_version'] == 4 and manifest['data_schema_version'] == 2
+if manifest['format_version'] == 5:
+    # Schema 3 appends archived_at; the example archives only its bean without sessions.
+    assert manifest['data_schema_version'] == 3 and manifest['photo_encoding'] == 'jpeg-webp-v1'
+    bean_columns = next(t['columns'] for t in manifest['tables'] if t['name'] == 'beans')
+    assert bean_columns[-1] == {'name': 'archived_at', 'logical_type': 'timestamp_us_utc', 'nullable': True}
+    assert isinstance(beans['no-sessions']['archived_at'], datetime)
+    assert all(b['archived_at'] is None for b in beans.values() if b['id'] != 'no-sessions')
+else:
+    assert manifest['format_version'] == 4 and manifest['data_schema_version'] == 2
+    assert all('archived_at' not in b for b in beans.values())
 import base64
 image = base64.b64decode(photo.split(',')[1], validate=True)
 assert len(image) <= 100_000 and image[:4] == b'RIFF' and image[8:12] == b'WEBP'
@@ -114,5 +123,7 @@ invalid_archive('bad-photo', 'beans', lambda t: replace_first(t, 'photo_jpeg', '
 invalid_archive('bad-webp', 'beans', lambda t: replace_first(t, 'photo_webp', 'data:image/webp;base64,AAAA'))
 invalid_archive('wrong-actual-type', 'brew_sessions', lambda t: t.set_column(t.schema.get_field_index('dose_g'), 'dose_g', t['dose_g'].cast(pa.float32())))
 invalid_archive('year-10000', 'brew_sessions', lambda t: t.set_column(t.schema.get_field_index('brewed_at'), 'brewed_at', pa.array([253402300800000000] + [0] * (t.num_rows - 1), type=pa.timestamp('us'))))
+if manifest['format_version'] == 5:
+    invalid_archive('archived-year-10000', 'beans', lambda t: t.set_column(t.schema.get_field_index('archived_at'), 'archived_at', pa.array([253402300800000000] + [None] * (t.num_rows - 1), type=pa.timestamp('us'))))
 print('Generated independently written invalid Parquet archives for browser staging checks')
 

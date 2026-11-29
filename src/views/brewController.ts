@@ -227,6 +227,7 @@ export function createBrewController(container: HTMLElement, options: {
   const pickerStatus = form.querySelector<HTMLElement>('.bean-picker-status')!;
   const pickerError = form.querySelector<HTMLElement>('.bean-picker-error')!;
   const noBeans = form.querySelector<HTMLElement>('.no-beans')!;
+  const noBeansText = noBeans.querySelector('p')!;
   const error = form.querySelector<HTMLElement>('.form-error')!;
   const message = feed.querySelector<HTMLElement>('.save-message')!;
   const list = feed.querySelector<HTMLElement>('.session-list')!;
@@ -303,10 +304,12 @@ export function createBrewController(container: HTMLElement, options: {
     listError.hidden = true;
     filterBean.disabled = true;
     try {
-      const [loadedSessions, beans] = await Promise.all([getBrewSessions(), filter.inert ? null : getBeans()]);
+      // Archived beans and their sessions are only shown in Bean Manager.
+      const [loadedSessions, allBeans] = await Promise.all([getBrewSessions(undefined, undefined, { excludeArchived: true }), filter.inert ? null : getBeans()]);
       if (version !== refreshVersion) return;
       sessions = loadedSessions;
-      if (beans) {
+      if (allBeans) {
+        const beans = allBeans.filter(item => !item.archived_at);
         const selected = filterBean.value;
         filterBean.replaceChildren(new Option('All beans', ''));
         filterBean.append(...beans.map(item => new Option(item.name, item.id)));
@@ -335,12 +338,16 @@ export function createBrewController(container: HTMLElement, options: {
     pickerError.hidden = true;
     noBeans.hidden = true;
     try {
-      const beans = await getBeans();
+      const allBeans = await getBeans();
       if (version !== pickerVersion) return;
       const selected = bean.value || editing?.bean_id || '';
+      // New brews use active beans; an edited session keeps its own bean selectable.
+      const beans = allBeans.filter(item => !item.archived_at || item.id === editing?.bean_id);
       bean.replaceChildren(new Option('Select a bean', ''));
       bean.append(...beans.map(item => new Option(item.name, item.id)));
       bean.value = selected;
+      noBeansText.textContent = allBeans.length ? 'All your beans are archived. Add a bean or unarchive one in Bean Manager.'
+        : 'Add a bean in Bean Manager before logging your first brew session.';
       noBeans.hidden = beans.length > 0;
       fieldset.disabled = beans.length === 0;
     } catch (failure) {

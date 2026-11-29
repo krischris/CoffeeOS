@@ -26,7 +26,7 @@ export async function checkLegacyText({evaluate}) {
       const expected=await hash();
       check((await db.getBeans()).find(v=>v.id===beanId).name===name,'exact whitespace bytes');
       const archive=await b.saveBackup(),prepared=await b.prepareBackup(archive.data);
-      check(prepared.manifest.format_version===4&&prepared.manifest.text_encoding==='legacy-whitespace-v1'&&prepared.preview.legacyText,'explicit format 4 text contract');
+      check(prepared.manifest.format_version===5&&prepared.manifest.text_encoding==='legacy-whitespace-v1'&&prepared.preview.legacyText,'explicit format 5 text contract');
       check(archive.name.includes('legacy-fields-v3'),'compatibility filename');
       for(const manifest of [{...prepared.manifest,text_encoding:undefined},{...prepared.manifest,format_version:2},{...prepared.manifest,text_encoding:'unknown'}]) {
         let invalid=false;try{const changed={...prepared,manifest};b.validateManifest(manifest);if(!manifest.text_encoding)await db.previewBackupData(changed.files,Object.fromEntries(manifest.tables.map(t=>[t.name,t.row_count])),false,false);}catch{invalid=true;}check(invalid,'unsupported text contract rejected');
@@ -41,7 +41,7 @@ export async function checkLegacyText({evaluate}) {
         const recovered=await db.readImportRecovery(copy.key);
         if(await db.hashBackupContents(recovered.data)!==expected)continue;
         const downloadable=await b.packageBackup(recovered);
-        check((await b.prepareBackup(downloadable.data)).manifest.format_version===4,'recovery exports readable format 4');
+        check((await b.prepareBackup(downloadable.data)).manifest.format_version===5,'recovery exports readable format 5');
         preservedRecovery=true;break;
       }
       check(preservedRecovery,'immutable pre-replacement recovery preserved');

@@ -1,4 +1,4 @@
-# CoffeeOS backup formats 1, 2, 3 and 4
+# CoffeeOS backup formats 1–5
 
 This is the normative archive and logical data schema contract. The generated
 [example-v1.coffeeos](fixtures/example-v1.coffeeos) includes three beans (one with
@@ -38,8 +38,8 @@ limits are deliberately narrowed by this reader. The distributed license is
 | Property | Type and rule |
 | --- | --- |
 | `format` | String, exactly `coffeeos-backup` |
-| `format_version` | Integer: 1 for historical healthy archives, 2 for legacy photos, 3 for legacy text, 4 for WebP-capable archives (contracts below) |
-| `data_schema_version` | Integer: 1 for formats 1–3, 2 for format 4; independent of internal database schema |
+| `format_version` | Integer: 1 for historical healthy archives, 2 for legacy photos, 3 for legacy text, 4 for WebP-capable archives, 5 for archives with archived beans (contracts below) |
+| `data_schema_version` | Integer: 1 for formats 1–3, 2 for format 4, 3 for format 5; independent of internal database schema |
 | `backup_id` | UUID with standard hyphens, RFC variant and version 1–8; identifies this export, never database or record identity |
 | `exported_at` | UTC ISO 8601 `YYYY-MM-DDTHH:mm:ss[.fraction]Z`, 1–6 fractional digits when present, valid calendar date/time |
 | `producer` | Object: `name` exactly `CoffeeOS`, `version` nonblank string, informational |
@@ -74,7 +74,8 @@ encryption. Opening it requires no account, password or network service.
 ## Logical tables and Parquet representation
 
 The ordered schema 1 columns (formats 1–3) are below. Format 4/schema 2 appends
-`beans.photo_webp`, as specified in the format 4 contract at the end.
+`beans.photo_webp`, and format 5/schema 3 then appends `beans.archived_at`, as
+specified in the format 4 and format 5 contracts at the end.
 
 | Table | Column | `logical_type` | `nullable` | `unit` |
 | --- | --- | --- | --- | --- |
@@ -232,8 +233,8 @@ rollback is provided.
 
 The collapsed **Import an older backup** retains combined or separate CSV/Parquet
 imports, including mixed formats, optional historical photo fields, and partial
-imports. Absent historical photo columns keep existing photos; explicit null
-photos remain meaningful. Unquoted CSV `\N` means NULL; quoted `""` and `"\N"`
+imports. Absent historical photo or `archived_at` columns keep the existing
+values; explicit null photos and explicit null `archived_at` remain meaningful. Unquoted CSV `\N` means NULL; quoted `""` and `"\N"`
 retain empty strings and the literal marker. New archives never contain CSV.
 
 ## Read outside CoffeeOS
@@ -356,3 +357,53 @@ is absent or entirely null. Snapshots containing non-null WebP use
 these under the additive `contentSha256V2` property; v1 continues to use
 `contentSha256V1`. Old files and properties remain intact. Missing compatible
 metadata triggers validated content comparison, never an assumed match.
+
+## Format 5: archived beans and additive schema 3
+
+[example-v5.coffeeos](fixtures/example-v5.coffeeos) archives its bean without
+sessions; the format 1 and format 4 examples remain unchanged.
+
+New database snapshots use format 5 and `data_schema_version: 3`. Format 5 keeps
+format 4's encoding contract exactly: `photo_encoding: "jpeg-webp-v1"` is
+required, and `legacy_photo_encoding` and `text_encoding` are declared
+independently when needed. Schema 3 keeps every schema 2 column, with its name,
+type, unit, ordering and meaning, and appends one nullable column to `beans`:
+`archived_at`, logical type `timestamp_us_utc`, no unit. NULL means the bean is
+active. A value is the UTC instant it was archived, stored like `created_at` as a
+timezone-naive microsecond timestamp read as UTC, and validated to years
+0001–9999. Sessions are unchanged; archiving never alters a session or any other
+bean field. Archived beans and their sessions are always included in backups.
+
+Staging accepts only the nested historical Parquet shapes: schema 3, schema 2
+(without `archived_at`) and schema 1 (without `photo_webp` and `archived_at`).
+The staged shape must match the manifest's `data_schema_version`; a format 4
+label on schema 3 tables, or the reverse, fails before live mutation. Older
+readers reject format 5 rather than dropping archived state. Retained recoveries
+without the column still package as formats 1–4 without rewriting their bytes.
+
+**Merging without the column keeps local archived state.** A format 1–4 archive
+or a historical CSV/Parquet file without `archived_at` neither compares nor
+writes it: matching beans keep their local archived state and new beans arrive
+active. Previews count such beans as unchanged when every other field matches.
+A file with the column applies its values, including NULL, like any other field.
+Separate-table CSV/Parquet exports gain `archived_at`; the combined file gains
+`bean_archived_at` after `bean_photo_webp`. Both are optional on import.
+Explicitly confirmed **replacement** restores exactly the archive's contents, so
+replacing the collection with a format 1–4 archive makes every bean active.
+
+Internal database schema v4 adds `archived_at` while accepting existing v1–v3
+storage. Before the `ALTER`, or before any later IndexedDB write when an older
+snapshot is restored, `schema-v3-before-archive` retains an immutable copy of the
+original tables. A failed copy or `ALTER` rolls back, shows a recoverable startup
+error and leaves the previous build able to open the unchanged storage. The
+migration rewrites no record. The existing OPFS/WAL names, IndexedDB names,
+snapshot/backend keys, ownership lock and origin are unchanged; the recovery key
+is additive metadata, never storage identity.
+
+Logical content hashes keep omitting optional all-null columns, so collections
+with no archived bean keep their `coffeeos-content-v1` or `coffeeos-content-v2`
+fingerprint and upgrading alone uploads no new Drive backup. Once any bean is
+archived, `coffeeos-content-v3` includes `archived_at` (and `photo_webp` when any
+WebP is present), using the existing ordering, 256-row blocks, microsecond
+timestamps and IEEE-754 bit encoding. Drive publishes and verifies it under the
+additive `contentSha256V3` property; existing files and properties stay intact.

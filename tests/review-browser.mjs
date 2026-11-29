@@ -7,6 +7,7 @@ import {checkSessionEditing} from './session-edit-checks.mjs';
 import {checkSessionDeletion} from './session-delete-checks.mjs';
 import {checkBeanEditing} from './bean-edit-checks.mjs';
 import {checkSessionFiltering} from './session-filter-checks.mjs';
+import {checkBeanArchiving} from './bean-archive-checks.mjs';
 import {checkBackupUpgrade} from './backup-upgrade-checks.mjs';
 import {checkReviewRemediation, checkHistoryScale, checkRuntimeWorkerFailure} from './review-remediation-checks.mjs';
 
@@ -20,6 +21,7 @@ await withCurrentBuild(async context => {
   await checkSessionDeletion(context);
   await checkBeanEditing(context);
   await checkSessionFiltering(context);
+  await checkBeanArchiving(context);
   await checkBackupUpgrade(context);
   await checkReviewRemediation(context);
   await checkHistoryScale(context);

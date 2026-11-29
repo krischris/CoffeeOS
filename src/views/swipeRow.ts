@@ -6,6 +6,8 @@ export function attachSwipeRow(surface: HTMLElement, options: {
   ignore: (target: Element) => boolean;
   position: () => -1 | 0 | 1;
   allowsRight: boolean;
+  /** Width of the actions revealed by a right swipe; defaults to one action. */
+  rightWidth?: number;
   preview: (offset: number) => void;
   settle: (direction: 'left' | 'right' | null) => void;
 }): void {
@@ -89,7 +91,7 @@ export function attachSwipeRow(surface: HTMLElement, options: {
     if (event.isTrusted && !surface.hasPointerCapture(event.pointerId)) surface.setPointerCapture(event.pointerId);
     event.preventDefault();
     const min = gesture.position > 0 ? 0 : -actionWidth;
-    const max = gesture.position < 0 || !options.allowsRight ? 0 : actionWidth;
+    const max = gesture.position < 0 || !options.allowsRight ? 0 : options.rightWidth ?? actionWidth;
     const offset = gesture.origin + dx;
     // A little resistance at the ends, without allowing one swipe to cross from
     // an already open action to the opposite action.

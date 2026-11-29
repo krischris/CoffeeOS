@@ -1,5 +1,5 @@
 import { Inflate, zipSync } from 'fflate';
-import { backupColumns, webpBackupColumns, backupLimits, backupTables, sessionForeignKeys } from './backupContract';
+import { archivedBackupColumns, backupColumns, webpBackupColumns, backupLimits, backupTables, sessionForeignKeys } from './backupContract';
 import type { BackupTable } from './backupContract';
 import { exportBackupSnapshot, previewBackupData, mergeBackupData, replaceBackupData, ImportDataError } from './db';
 import type { BackupSnapshot, ExportFile, ImportFile, ImportPreview, ImportResult } from './db';
@@ -12,12 +12,12 @@ interface TableDescriptor {
   primary_key: string[]; columns: typeof backupColumns.beans; foreign_keys?: typeof sessionForeignKeys;
 }
 export interface BackupManifest {
-  format: 'coffeeos-backup'; format_version: 1 | 2 | 3 | 4; text_encoding?: 'legacy-whitespace-v1'; data_schema_version: 1 | 2;
+  format: 'coffeeos-backup'; format_version: 1 | 2 | 3 | 4 | 5; text_encoding?: 'legacy-whitespace-v1'; data_schema_version: 1 | 2 | 3;
   photo_encoding?: 'legacy-opaque-v1' | 'jpeg-webp-v1'; legacy_photo_encoding?: 'legacy-opaque-v1';
   backup_id: string; exported_at: string; producer: { name: 'CoffeeOS'; version: string }; tables: TableDescriptor[];
 }
 export interface PreparedBackup { manifest: BackupManifest; files: ImportFile[]; preview: ImportPreview }
-export const preservesLegacyPhotos = (manifest: BackupManifest): boolean => manifest.format_version === 4
+export const preservesLegacyPhotos = (manifest: BackupManifest): boolean => manifest.format_version >= 4
   ? manifest.legacy_photo_encoding === 'legacy-opaque-v1' : manifest.photo_encoding === 'legacy-opaque-v1';
 export const preservesLegacyText = (manifest: BackupManifest): boolean => manifest.text_encoding === 'legacy-whitespace-v1';
 const names = ['manifest.json', 'beans.parquet', 'brew_sessions.parquet'];
@@ -34,13 +34,14 @@ const matches = (actual: unknown, expected: unknown): boolean => {
 };
 export function validateManifest(value: unknown): BackupManifest {
   if (!object(value) || value.format !== 'coffeeos-backup') fail('This is not a CoffeeOS backup. Choose the original .coffeeos file.');
-  const webp = value.format_version === 4;
-  if (![1, 2, 3, 4].includes(value.format_version as number) || value.data_schema_version !== (webp ? 2 : 1) ||
+  // Formats 4 and 5 share the WebP-capable encoding contract; 5 adds archived beans (schema 3).
+  const webp = value.format_version === 4 || value.format_version === 5;
+  if (![1, 2, 3, 4, 5].includes(value.format_version as number) || value.data_schema_version !== (value.format_version === 5 ? 3 : webp ? 2 : 1) ||
     (webp ? value.photo_encoding !== 'jpeg-webp-v1' || (value.legacy_photo_encoding !== undefined && value.legacy_photo_encoding !== 'legacy-opaque-v1')
       : value.format_version !== 1 ? value.photo_encoding !== 'legacy-opaque-v1' : value.photo_encoding !== undefined) ||
     (webp ? value.text_encoding !== undefined && value.text_encoding !== 'legacy-whitespace-v1'
       : value.format_version === 3 ? value.text_encoding !== 'legacy-whitespace-v1' : value.text_encoding !== undefined)) fail('This backup needs a different CoffeeOS version. Keep the original and open it in a compatible version.');
-  const schema = webp ? webpBackupColumns : backupColumns;
+  const schema = value.format_version === 5 ? archivedBackupColumns : webp ? webpBackupColumns : backupColumns;
   if (typeof value.backup_id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value.backup_id) ||
     typeof value.exported_at !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/.test(value.exported_at) ||
     !Number.isFinite(Date.parse(value.exported_at)) ||
@@ -71,11 +72,13 @@ export async function packageBackup(snapshot: BackupSnapshot): Promise<ExportFil
   // Validate logical readability before offering any archive, including retained old recoveries.
   const preview = await previewBackupData(backupTables.map(target => ({ target, name: `${target}.parquet`, data: snapshot.data[target] })), snapshot.counts, true, true);
   const descriptors: TableDescriptor[] = [];
-  const schema = preview.webpSchema ? webpBackupColumns : backupColumns;
+  const schema = preview.archivedSchema ? archivedBackupColumns : preview.webpSchema ? webpBackupColumns : backupColumns;
   for (const name of backupTables) descriptors.push({ name, path: `${name}.parquet`, row_count: snapshot.counts[name],
     byte_length: snapshot.data[name].length, sha256: await sha256(snapshot.data[name]), primary_key: ['id'], columns: schema[name],
     ...(name === 'brew_sessions' ? { foreign_keys: sessionForeignKeys } : {}) });
-  const manifest: BackupManifest = { format: 'coffeeos-backup', format_version: preview.webpSchema ? 4 : preview.legacyText ? 3 : preview.legacyPhotos ? 2 : 1, data_schema_version: preview.webpSchema ? 2 : 1,
+  // Staged schema 3 implies schema 2: archive validation accepts only the nested historical shapes.
+  const manifest: BackupManifest = { format: 'coffeeos-backup', format_version: preview.archivedSchema ? 5 : preview.webpSchema ? 4 : preview.legacyText ? 3 : preview.legacyPhotos ? 2 : 1,
+    data_schema_version: preview.archivedSchema ? 3 : preview.webpSchema ? 2 : 1,
     ...(preview.legacyText ? { text_encoding: 'legacy-whitespace-v1' as const } : {}),
     ...(preview.webpSchema ? { photo_encoding: 'jpeg-webp-v1' as const, ...(preview.legacyPhotos ? { legacy_photo_encoding: 'legacy-opaque-v1' as const } : {}) }
       : preview.legacyPhotos || preview.legacyText ? { photo_encoding: 'legacy-opaque-v1' as const } : {}),
@@ -89,7 +92,7 @@ export async function packageBackup(snapshot: BackupSnapshot): Promise<ExportFil
   // Verify ZIP32 sizes/offsets before offering a download; ZIP64 is unsupported.
   inspectArchive(data);
   const stamp = snapshot.exported_at.replace(/:/g, '').replace(/\.\d+Z$/, 'Z');
-  return { name: `CoffeeOS-${stamp}${preview.webpSchema ? '-webp-v4' : ''}${preview.legacyText ? '-legacy-fields-v3' : preview.legacyPhotos ? '-legacy-photos-v2' : ''}.coffeeos`, type: 'application/zip', data };
+  return { name: `CoffeeOS-${stamp}${preview.archivedSchema ? '-v5' : preview.webpSchema ? '-webp-v4' : ''}${preview.legacyText ? '-legacy-fields-v3' : preview.legacyPhotos ? '-legacy-photos-v2' : ''}.coffeeos`, type: 'application/zip', data };
 }
 export async function saveBackup(): Promise<ExportFile> { return packageBackup(await exportBackupSnapshot()); }
 
@@ -207,7 +210,7 @@ function counts(manifest: BackupManifest) {
 export async function prepareBackup(data: Uint8Array): Promise<PreparedBackup> {
   const { manifest, files } = await unpackBackup(data);
   const preview = await previewBackupData(files, counts(manifest), preservesLegacyPhotos(manifest), preservesLegacyText(manifest));
-  if (Boolean(preview.webpSchema) !== (manifest.data_schema_version === 2)) fail('The photo schema does not match this backup version. Keep the original and choose an intact backup.');
+  if ((preview.archivedSchema ? 3 : preview.webpSchema ? 2 : 1) !== manifest.data_schema_version) fail('The table schema does not match this backup version. Keep the original and choose an intact backup.');
   return { manifest, files, preview };
 }
 export async function confirmBackup(prepared: PreparedBackup): Promise<ImportResult | ImportPreview> {

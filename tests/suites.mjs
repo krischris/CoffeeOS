@@ -24,7 +24,7 @@ for (const browser of browsers) {
     ...(id === 'backups' ? { depends: ['python-fixture'] } : {}),
   }));
   suites.push({ id: `python-roundtrip-${browser}`, browser, file: 'tests/backup-interoperability.py', python: true,
-    args: ['$BACKUP_DIR/example-v4.coffeeos'], depends: [`backups-${browser}`] });
+    args: ['$BACKUP_DIR/example-v5.coffeeos'], depends: [`backups-${browser}`] });
   suites.push(node(`isolation-${browser}`, 'drive-isolation', {
     browser, resources: ['preview', browser], depends: ['build'], port: 5176,
   }));

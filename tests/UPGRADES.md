@@ -72,6 +72,16 @@ Recovery archives are Parquet table pairs, suitable for the existing IO importer
 once extracted from IndexedDB; there is no automatic destructive rollback UI.
 Future migrations must preserve their own recovery copy and repeat these checks.
 
+Stage 72 introduces schema v4: nullable `beans.archived_at` (NULL = active).
+Startup retains `schema-v3-before-archive` before the OPFS ALTER, or before the
+first write after restoring an older IndexedDB snapshot. Only the `recent`
+baseline (the pre-archive build) injects the archive copy failure and, on OPFS,
+the post-ALTER failure, then reopens the previous build to compare all records:
+older baselines first commit their photo migrations, which their own builds
+cannot reopen. Every baseline checks that upgraded beans start active, the
+recovery copy's content hash equals the previous build's Parquet export where
+that export has photo columns, and archive/unarchive persists across reload.
+
 Metadata access is now required before opening any dataset. Older empty
 IndexedDB installs that have a backend marker but no snapshot are conservatively
 reported as missing storage: absence cannot distinguish an unused collection
@@ -97,8 +107,9 @@ Focused archive checks: with Vite/Safari driver running,
 `uv run npm run test:backups`. For OPFS use
 `TEST_FIREFOX=1 uv run npm run test:backups` with the isolated Firefox endpoint.
 `uv run python tests/backup-interoperability.py` requires PyArrow in the local
-`.venv` and independently verifies the tracked `docs/fixtures/example-v4.coffeeos`.
-Browser runs write candidate examples to `.cache/backups/example-v4.coffeeos`;
+`.venv` and independently verifies the tracked `docs/fixtures/example-v5.coffeeos`
+(it also accepts the format 4 example given as its argument).
+Browser runs write candidate examples to `.cache/backups/example-v5.coffeeos`;
 pass that path as the Python command's argument to verify the generated example.
 It also creates a Python DEFLATE repack and malformed Parquet fixtures in
 `.cache/backups`; the next browser run verifies these optional generated fixtures.

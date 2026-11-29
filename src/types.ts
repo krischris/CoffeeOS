@@ -6,6 +6,8 @@ export interface Bean {
   created_at: string;
   photo_jpeg?: string | null;
   photo_webp?: string | null;
+  /** UTC timestamp when archived; null means active. */
+  archived_at?: string | null;
 }
 
 export interface BrewSession {

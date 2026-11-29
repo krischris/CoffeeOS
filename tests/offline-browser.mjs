@@ -156,7 +156,9 @@ try {
   served = 'candidate';
   await api('/url', { url: base }); await ready();
   const upgraded=await state();
-  const withoutPhotos=beans=>beans.map(({photo_jpeg,photo_webp,...bean})=>bean);
+  // The pre-offline build predates photos and archiving; upgraded beans start active.
+  const withoutPhotos=beans=>beans.map(({photo_jpeg,photo_webp,archived_at,...bean})=>bean);
+  assert.ok(upgraded.beans.every(bean=>bean.archived_at===null),'upgraded beans start active');
   assert.deepEqual(withoutPhotos(upgraded.beans),withoutPhotos(seeded.beans));
   assert.deepEqual(upgraded.sessions,seeded.sessions);
   const converted=upgraded.beans.find(bean=>bean.id===seeded.beans.find(bean=>bean.photo_jpeg).id);
@@ -223,7 +225,7 @@ try {
   await sync(`document.querySelector('#tab-io').click();document.querySelector('.save-backup').click();`);
   await wait(`!document.querySelector('.export-files').hidden`);
   const archive = await evaluate(`const b=window.__testBackups;const file=await b.saveBackup();const prepared=await b.prepareBackup(file.data);return {size:file.data.length,version:prepared.manifest.format_version};`);
-  assert.ok(archive.size > 0); assert.equal(archive.version, 4);
+  assert.ok(archive.size > 0); assert.equal(archive.version, 5);
   await coldLaunch(base + 'index.html');
   assert.deepEqual(await state(), expected);
   await sync(`document.querySelector('#tab-bean-manager').click();`);

@@ -233,7 +233,7 @@ try {
     const posts=window.__uiPosts,c=new AbortController(),client=new d.DriveClient({token:'fake',expiresAt:Date.now()+3600000,sub:'test',email:'test@example.invalid'},c.signal);
     const result=await d.syncDrive(client,c.signal);
     if(!result.message.includes('Uploaded')||window.__uiPosts!==posts+1)throw Error('Unreadable format 1 with equal content hash must be replaced by a new preserving snapshot');
-    const newest=window.__uiCloud.at(-1);if((await b.prepareBackup(newest.bytes)).manifest.format_version!==4)throw Error('Drive replacement must use the WebP-capable compatibility format');
+    const newest=window.__uiCloud.at(-1);if((await b.prepareBackup(newest.bytes)).manifest.format_version!==5)throw Error('Drive replacement must use the current compatibility format');
     const repeated=await d.syncDrive(client,c.signal);if(!repeated.message.includes('Already backed up')||window.__uiPosts!==posts+1)throw Error('Readable preserving snapshot skips repeated upload and restores exact records');
     const exact=await db.hashBackupContents((await db.captureDriveSnapshot()).snapshot.data);
     for(const bean of await db.getBeans())await db.deleteBean(bean.id);

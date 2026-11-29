@@ -10,16 +10,21 @@ added to your Home Screen.
 
 1. **Add your beans** in Bean Manager, with optional roast and freeze dates and a
    photo of the bag.
-   Swipe a bean right for Edit or left for Delete; the three-dot menu offers both.
-   Edit uses the same form, with Save and Cancel.
+   Swipe a bean right for Edit and Archive, or left for Delete; the three-dot menu
+   offers all three. Edit uses the same form, with Save and Cancel.
+   **Archive** a bean once you have finished it: it and its brew sessions leave
+   your daily lists, but nothing is deleted. Tap **Archived** beside Your beans to
+   see archived beans and their brew history; tap it again to return. Swipe an
+   archived bean right to **Unarchive** it.
 2. **Log a brew** in Brew Controller. Choose your beans, record your recipe and
    results, and leave tasting notes. Measurements are optional; adding dose, yield,
    and TDS gives you a live extraction calculation and brewing control chart.
 3. **Look back and adjust.** Browse your sessions or a bean's brew history to find
    what worked. Tap the filter icon beside Your brew sessions to choose a bean;
    tap it again to clear the filter. You can edit past sessions as you refine your notes.
+   Sessions of archived beans appear only in that bean's history in Bean Manager.
 4. **Keep a backup** from the IO tab. Save or share a single `.coffeeos` file with
-   your beans, sessions, and photos. Review a backup before importing; matching
+   your beans (including archived ones), sessions, and photos. Review a backup before importing; matching
    records are updated and unrelated records stay. Older CSV and Parquet backups
    can still be imported.
 
@@ -63,6 +68,8 @@ Bean photos are prepared on the device as WebP at or below 100 kB. On the first
 upgrade, existing readable JPEG photos convert automatically after CoffeeOS saves
 a downloadable recovery under IO. Later launches keep the converted bytes.
 Historical damaged photo bytes remain preserved with an IO notice, and old
-JPEG backups remain importable. New backups require WebP-capable CoffeeOS
-(archive format 4); keep your original backups when updating.
+JPEG backups remain importable. New backups record which beans are archived and
+require a CoffeeOS version with archived beans (backup format 5); keep your
+original backups when updating. Restoring an older backup never un-archives your
+beans; replacing your collection with one restores it exactly as it was saved.
 

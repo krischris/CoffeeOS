@@ -143,7 +143,7 @@ export class DriveClient {
     return files;
   }
   async latest(_folder?: string): Promise<RemoteFile | null> { return (await this.history())[0] ?? null; }
-  private verify(file: RemoteFile, id: string, hash: string, size: number, contentHash?: string, contentVersion: 1 | 2 = 1, sessionId?: string): void {
+  private verify(file: RemoteFile, id: string, hash: string, size: number, contentHash?: string, contentVersion: 1 | 2 | 3 = 1, sessionId?: string): void {
     if (file.size !== String(size) || file.sha256Checksum?.toLowerCase() !== hash || file.appProperties?.backupId !== id ||
       file.appProperties?.archiveSha256 !== hash || file.appProperties?.coffeeosKind !== 'snapshot-v1' ||
       (contentHash !== undefined && file.appProperties?.[`contentSha256V${contentVersion}`] !== contentHash) ||
@@ -151,7 +151,7 @@ export class DriveClient {
       throw new DriveError('Drive backup completion could not be verified. Keep your local backup; no second upload was attempted.');
     }
   }
-  async upload(folder: string, data: Uint8Array, backupId: string, name: string, contentHash?: string, contentVersion: 1 | 2 = 1, sessionId?: string): Promise<RemoteFile> {
+  async upload(folder: string, data: Uint8Array, backupId: string, name: string, contentHash?: string, contentVersion: 1 | 2 | 3 = 1, sessionId?: string): Promise<RemoteFile> {
     const hash = await sha256(data);
     const metadata = { name: name.replace('.coffeeos', `-${backupId}.coffeeos`), parents: [folder], mimeType: 'application/zip',
       appProperties: { coffeeosKind: 'snapshot-v1', backupId, archiveSha256: hash,
@@ -210,7 +210,7 @@ export class DriveClient {
   async withBackupLock<T>(task: () => Promise<T>): Promise<T> {
     return navigator.locks.request(driveBackupTrackingKey(this.account.sub), { signal: this.signal }, task);
   }
-  async uploadTracked(folder: string, data: Uint8Array, backupId: string, name: string, contentHash: string, contentVersion: 1 | 2): Promise<RemoteFile> {
+  async uploadTracked(folder: string, data: Uint8Array, backupId: string, name: string, contentHash: string, contentVersion: 1 | 2 | 3): Promise<RemoteFile> {
     const tracking = readDriveBackupTracking(this.account.sub) ?? { version: 1, sessionId: crypto.randomUUID(), backups: [] };
     const entry = { backupId, archiveSha256: await sha256(data) };
     tracking.backups.push(entry);
@@ -316,7 +316,7 @@ async function syncDriveLocked(client: DriveClient, signal: AbortSignal, onRecov
     const hash = await driveStep('Fingerprint local snapshot', () => hashBackupContents(snapshot.data));
     const history = await driveStep('Read cloud history', () => client.history());
     const latest = history[0] ?? null;
-    const contentVersion = snapshot.webpPhotos ? 2 : 1;
+    const contentVersion = snapshot.archivedBeans ? 3 : snapshot.webpPhotos ? 2 : 1;
     let cloudHash = latest?.appProperties?.[`contentSha256V${contentVersion}`];
     let needsPreservingBackup = false;
     if (latest) {

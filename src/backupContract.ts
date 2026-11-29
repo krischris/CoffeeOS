@@ -19,4 +19,8 @@ export const backupColumns: Record<BackupTable, BackupColumn[]> = {
 export const webpBackupColumns: Record<BackupTable, BackupColumn[]> = {
   ...backupColumns, beans: [...backupColumns.beans, column('photo_webp', 'webp_data_url')],
 };
+/** Schema 3 is additive too: a nullable archive timestamp; NULL means an active bean. */
+export const archivedBackupColumns: Record<BackupTable, BackupColumn[]> = {
+  ...webpBackupColumns, beans: [...webpBackupColumns.beans, column('archived_at', 'timestamp_us_utc')],
+};
 export const sessionForeignKeys = [{ columns: ['bean_id'], references: { table: 'beans', columns: ['id'] } }];

@@ -3774,3 +3774,182 @@ substantiate findings and preserve an honest record of inspection and sign-off.
   review. No build, test suite, inventory, browser, probe or executable validation
   was run. Prior Stage 70 verification notes remain historical and do not represent
   checks performed for this revision.
+
+## Stage 72: Archive Finished Beans Out of Daily Views
+
+- [ ] **Status:** Implemented 2026-11-29; build, inventory and focused Safari/Firefox
+  checks passed, except environment-blocked gates listed under Verification
+  (locked-screen Safari swipe suite, a pre-existing scrollbar geometry failure).
+
+### Goal
+
+Let the user archive beans they have finished. Archived beans and their brew
+sessions leave the Brew Controller and the default Bean Manager list, but remain
+preserved, backed up and reachable from an **Archived** view in Bean Manager,
+where they can be unarchived.
+
+### Behavior
+
+Bean Manager:
+
+- The list header shows `Your beans (N)` on the left (N = active beans) and an
+  `Archived (M)` toggle on the right (M = archived beans). It behaves like the
+  Brew Controller Filter toggle: tap activates it (highlighted,
+  `aria-pressed="true"`), another tap returns to the active list.
+- The views are mutually exclusive: the default view lists only active beans,
+  the Archived view lists only archived beans (most recently archived first)
+  under the heading `Archived beans (M)`. The toggle stays visible at `(0)`;
+  an empty Archived view explains how to archive a bean.
+- Archived cards use a subtly different gray fill (new `--surface-archived`
+  token), distinct from the pressed `--surface-raised` state, with text contrast
+  unchanged.
+- Swiping an active bean right reveals Edit (yellow, still at the left edge)
+  and a blue Archive button beside it, 96px each (a 192px reveal). In the Archived view the same swipe
+  reveals Edit and Unarchive. Swiping left still reveals Delete in both views.
+  The ••• menu offers the same three actions for keyboard/assistive access.
+- Archive/Unarchive apply immediately (reversible, no confirmation), remove the
+  card from the current view, update both counts and announce the result in the
+  existing status region. Committed-write and edit-conflict errors follow the
+  existing Edit/Delete handling.
+- Expanding an archived bean shows its photo and paged brew history as today;
+  this is the only place its sessions remain visible. Editing an archived bean
+  keeps it archived. Delete is unchanged (bean and all its sessions).
+- Adding a bean from the Archived view creates an active bean and returns to the
+  active list to show it.
+
+Brew Controller:
+
+- The feed and its count exclude sessions whose bean is archived.
+- The Filter dropdown and the New Session bean picker list only active beans.
+  A filter selection whose bean becomes archived resets to All beans.
+- If every bean is archived, the New Session empty state points to Bean Manager
+  to add or unarchive a bean. There is no archive browsing here.
+
+IO and backups always include archived beans, their sessions and archived state.
+
+### Data model and compatibility
+
+- Add nullable `beans.archived_at TIMESTAMP`, interpreted as UTC like
+  `created_at`. NULL means active; a value means archived at that time. Sessions
+  are unchanged. NULL as the default matches how data and imports without the
+  column already behave (the photo-column precedent), so nothing is backfilled.
+- Internal database schema v4. Before `ALTER TABLE beans ADD COLUMN archived_at
+  TIMESTAMP`, retain an immutable `schema-v3-before-archive` snapshot, as
+  `schema-v2-before-webp` does. `validateStoredSchema` accepts the v1–v3 shapes;
+  restoring an older IndexedDB snapshot yields NULL (all beans active). No record
+  is rewritten. OPFS/WAL names, IndexedDB names, snapshot/backend keys, the
+  ownership lock and the origin are unchanged. Older builds already refuse an
+  unknown stored schema without touching data; downgrade is unsupported.
+- Backup format 5 / data schema 3 appends `beans.archived_at`
+  (`timestamp_us_utc`, nullable, no unit) after `photo_webp`. Formats 1–4 stay
+  readable; older CoffeeOS readers reject format 5, as with format 4. Add a
+  separate `docs/fixtures/example-v5.coffeeos` containing an archived bean.
+- Merge rule: an import without the column (formats 1–4, historical CSV/Parquet)
+  keeps each existing bean's local archived state, and new beans arrive active.
+  An import with the column applies its value, including NULL, like any field.
+- Separate-table exports gain `archived_at`; the combined file gains
+  `bean_archived_at`. Both are optional on historical import.
+- Drive fingerprints: the v1/v2 content hashes stay unchanged while no bean is
+  archived, so upgrading alone creates no new Drive backup. Once any bean is
+  archived, `coffeeos-content-v3` (including `archived_at`) is published under
+  the additive `contentSha256V3` property.
+- Naming: "archive" already means a `.coffeeos` backup file in code and docs
+  (e.g. `archiveDifference`). Use "archived beans" and `archived_at`; never the
+  bare word for this feature in backup code or documentation.
+
+### Tasks
+
+1. [x] Schema v4 migration with its recovery snapshot; accept older stored
+   shapes; add `Bean.archived_at`.
+2. [x] Database API: `setBeanArchived(id, archived, original)` with the edit
+   conflict check, updating only `archived_at`. Exclude archived beans from the
+   brew feed query, filter and picker; keep Bean Manager history and counts.
+3. [x] Bean Manager: Archived toggle and counts, exclusive views, archived fill,
+   two-action right swipe (make the reveal width a per-row option; session rows
+   keep 96px), three-action ••• menu, status messages and error handling.
+4. [x] Brew Controller: hide archived sessions, active-only filter/picker,
+   all-archived empty state.
+5. [x] Backups: format 5/schema 3 contract, merge rule, CSV/combined columns,
+   Drive v3 hash, v5 fixture, `docs/backup-format.md`.
+6. [x] Maintained regressions: archive/unarchive UI checks in the registered
+   harness; backup, import and merge checks; populated previous-build OPFS and
+   IndexedDB upgrades from the pre-Stage-72 commit; `test:inventory`.
+7. [x] Update the README Bean Manager section and record verification here.
+
+### Acceptance Criteria (Stage 72 Gate)
+
+- Archive/Unarchive work from swipe and the ••• menu. Counts, exclusive views
+  and the Filter-style active toggle behave as above. The archived fill is
+  visible but subtle in Safari at 320px, 393px and desktop widths, and the
+  two-action reveal causes no horizontal overflow at 320px.
+- Archived beans' sessions are absent from the feed, its count, the filter and
+  the picker; they appear in that bean's expanded history and return unchanged
+  after Unarchive. Editing keeps archived state; deletion is unchanged.
+- Archiving changes only `archived_at`. Every other bean/session value, ID,
+  relationship, photo and binary64 value is exact (CSV comparison before and
+  after archive plus unarchive).
+- Populated previous-build OPFS (Firefox) and IndexedDB (Safari) collections
+  upgrade in the same profile and origin: all records survive, all beans are
+  active, `schema-v3-before-archive` is retained and reload is stable. Injected
+  ALTER/snapshot failures preserve data with a recoverable error.
+- Formats 1–4 and historical CSV/Parquet still import; merges without the column
+  keep local archived state; format 5 round-trips locally and through Drive;
+  collections with nothing archived keep their v1/v2 content hash.
+- Build, inventory and focused Safari checks pass. The full suite is handed to
+  the test runner; physical iOS swipe feel and deployment remain separate gates.
+
+### Design decisions (confirmed by the user, 2026-11-29)
+
+1. Store a nullable `archived_at` timestamp rather than a boolean.
+2. The Archived view heading reads `Archived beans (M)`.
+3. The `Archived (M)` toggle is always shown, including at `(0)`.
+4. Right swipe: Edit at the edge and Archive beside it, 96px each (192px reveal).
+
+### Verification — 2026-11-29
+
+- Planning: `TESTS.md` was empty and `REVIEW.md` contained no findings; both are
+  unchanged. Implementer self-check only, not independent review sign-off.
+- Implemented `archived_at` (schema v4, `schema-v3-before-archive`),
+  `setBeanArchived`, the feed's `excludeArchived` option, backup format 5 /
+  schema 3, the archived-state merge rule, `bean_archived_at`, content hash v3
+  with `contentSha256V3`, the Bean Manager Archived view/actions and the Brew
+  Controller exclusions. A tracked `docs/fixtures/example-v5.coffeeos` was
+  promoted from a passing browser run; formats 1 and 4 examples are unchanged.
+- Maintained coverage: new `tests/bean-archive-checks.mjs` in `review-<browser>`
+  (swipe/menu archive and unarchive, counts, exclusive views, Filter-style
+  toggle, archived fill, history, edit keeps state, add from Archived, feed/
+  filter/picker exclusion, 320px/393px Safari geometry, exact records and CSV).
+  `backup-checks.mjs` covers the format 5 manifest/column, invalid version and
+  mislabelled-schema archives, CSV and format 4 merges keeping local archived
+  state, and format 4 replacement. PyArrow checks both tracked examples plus an
+  out-of-range `archived_at` archive. `bean-upgrade.mjs` checks active upgraded
+  beans, the recovery copy's content hash, archive/unarchive across reloads and,
+  for the `recent` baseline, injected copy (both backends) and post-ALTER (OPFS)
+  failures reopening in the previous build. Format 4 assertions in the photo,
+  offline, legacy-text, Drive and remediation checks now expect format 5, and
+  swipe checks expect the 192px bean reveal.
+- Passed: `uv run npm run build`, `test:inventory`, `test:harness` (11/11),
+  `git diff --check`, `python-fixture`, and Safari `backups`, `python-roundtrip`,
+  `upgrade-legacy`, `upgrade-jpeg`, `upgrade-recent`, `photos`, `drive` and
+  `offline`; Firefox `backups`, `python-roundtrip`, `upgrade-legacy`,
+  `upgrade-jpeg`, `upgrade-recent` (OPFS copy and ALTER faults) and
+  `motion-firefox` (swipe checks with the 192px bounds). Evidence:
+  `.cache/test-runs/2026-11-29T08-42-43.792Z-49672`, `…08-45-53.633Z-51884`,
+  `…08-53-36.625Z-56839` and `…08-54-30.624Z-57737`.
+- `review-safari` was blocked: the Mac's screen was locked with the display
+  asleep, so the existing swipe check's `showWindow` timed out waiting for a
+  visible window before any swipe assertion. The new archive check was then run
+  alone through `withCurrentBuild` (a one-off runner; maintained registration is
+  `review-browser.mjs`) and passed in Safari/IndexedDB with geometry and in
+  headless Firefox/OPFS. Safari's swipe and trusted-pointer checks with the new
+  192px reveal remain unverified; Firefox's passed in `review-firefox` before it
+  stopped.
+- `review-firefox` stops in the unchanged `session-filter-checks.mjs`: the
+  Firefox BiDi adapter has no `/element` route for its native click (since
+  `7e96ff7`). This predates Stage 72 and is not fixed here.
+- `db-safari` fails `brew-editor-checks.mjs:82` (measurements 293.6px vs Save
+  307.2px at 320×568) identically on an unchanged `HEAD` worktree: with no
+  `AppleShowScrollBars` preference and a mouse connected, macOS shows classic
+  scrollbars. It is environmental and unrelated to this change.
+- Unverified: full suite (test-runner handoff), physical iPhone/iPad swipe feel
+  and Home Screen lifecycle, live Google Drive and the deployed host.

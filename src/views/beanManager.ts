@@ -1,4 +1,4 @@
-import { CommittedWriteError, EditConflictError, DatabaseRuntimeError, addBean, updateBean, deleteBean, getBeans, getBrewSessions, getBeanSessionCounts } from '../db';
+import { CommittedWriteError, EditConflictError, DatabaseRuntimeError, addBean, updateBean, deleteBean, setBeanArchived, getBeans, getBrewSessions, getBeanSessionCounts } from '../db';
 import { beanPhotoByteLength, compressBeanPhoto, isBeanPhoto } from '../photos';
 import type { Bean, BrewSession } from '../types';
 import { renderSessionMetrics } from './sessionMetrics';
@@ -26,10 +26,15 @@ function renderSession(session: BrewSession): HTMLElement {
   return card;
 }
 
-function renderBean(bean: Bean, sessionCount: number, onEdit: () => void, onDelete: () => Promise<void>): HTMLElement {
+/** Edit and Archive share the right swipe; each keeps the single-action width. */
+const rightActionsWidth = 192;
+
+function renderBean(bean: Bean, sessionCount: number, onEdit: () => void, onDelete: () => Promise<void>, onArchive: () => Promise<void>): HTMLElement {
   const card = document.createElement('article');
   card.className = 'bean-card';
   card.dataset.beanId = bean.id;
+  const archived = Boolean(bean.archived_at);
+  card.classList.toggle('is-archived', archived);
   const surface = document.createElement('div');
   surface.className = 'bean-surface';
   const details = document.createElement('details');
@@ -109,6 +114,11 @@ function renderBean(bean: Bean, sessionCount: number, onEdit: () => void, onDele
   edit.type = 'button';
   edit.setAttribute('aria-label', `Edit ${bean.name}`);
   edit.hidden = true;
+  const archiveLabel = archived ? 'Unarchive' : 'Archive';
+  const archive = textElement('button', archiveLabel, 'bean-archive');
+  archive.type = 'button';
+  archive.setAttribute('aria-label', `${archiveLabel} ${bean.name}`);
+  archive.hidden = true;
   const remove = textElement('button', 'Delete', 'bean-delete');
   remove.type = 'button';
   remove.setAttribute('aria-label', `Delete ${bean.name} and all ${sessionCount} brew sessions`);
@@ -116,18 +126,23 @@ function renderBean(bean: Bean, sessionCount: number, onEdit: () => void, onDele
   const failure = textElement('p', '', 'form-error');
   failure.setAttribute('role', 'alert');
   failure.hidden = true;
-  let deleting = false;
+  // A delete or archive change in progress locks every action on this card.
+  let busy = false;
   let revealed: 'edit' | 'delete' | 'menu' | null = null;
   function reveal(action: typeof revealed): void {
-    if (deleting) return;
+    if (busy) return;
     revealed = action;
     card.classList.toggle('edit-revealed', action === 'edit');
     card.classList.toggle('delete-revealed', action === 'delete');
     card.classList.toggle('actions-revealed', action === 'menu');
-    edit.hidden = action !== 'edit' && action !== 'menu';
+    edit.hidden = archive.hidden = action !== 'edit' && action !== 'menu';
     remove.hidden = action !== 'delete' && action !== 'menu';
-    edit.inert = remove.inert = false;
+    edit.inert = archive.inert = remove.inert = false;
     actions.setAttribute('aria-expanded', String(action !== null));
+  }
+  function setBusy(value: boolean): void {
+    busy = value;
+    remove.disabled = edit.disabled = archive.disabled = actions.disabled = value;
   }
   actions.addEventListener('click', () => {
     reveal(revealed === 'menu' ? null : 'menu');
@@ -137,14 +152,15 @@ function renderBean(bean: Bean, sessionCount: number, onEdit: () => void, onDele
     if (event.key === 'Escape') { reveal(null); if (!details.open) actions.focus(); }
   });
   attachSwipeRow(surface, {
-    disabled: () => deleting,
+    disabled: () => busy,
     ignore: target => Boolean(target.closest('button, a, input, select, textarea')),
     position: () => revealed === 'edit' ? 1 : revealed === 'delete' ? -1 : 0,
     allowsRight: true,
+    rightWidth: rightActionsWidth,
     preview: offset => {
       card.classList.remove('actions-revealed');
-      edit.hidden = offset <= 0; remove.hidden = offset >= 0;
-      edit.inert = remove.inert = true;
+      edit.hidden = archive.hidden = offset <= 0; remove.hidden = offset >= 0;
+      edit.inert = archive.inert = remove.inert = true;
     },
     settle: direction => {
       const action = direction === 'left' ? 'delete' : 'edit';
@@ -184,17 +200,29 @@ function renderBean(bean: Bean, sessionCount: number, onEdit: () => void, onDele
     }
   });
   edit.addEventListener('click', () => {
-    if (deleting) return;
+    if (busy) return;
     reveal(null);
     if (details.open) setExpanded(false);
     onEdit();
   });
+  archive.addEventListener('click', () => {
+    if (busy) return;
+    if (details.open) setExpanded(false);
+    setBusy(true);
+    archive.textContent = archived ? 'Unarchiving…' : 'Archiving…';
+    failure.hidden = true;
+    void onArchive().catch(error => {
+      failure.textContent = error instanceof DatabaseRuntimeError ? error.message
+        : `Could not ${archived ? 'unarchive' : 'archive'} this bean. Your data was preserved; please try again.`;
+      failure.hidden = false;
+    }).finally(() => {
+      setBusy(false);
+      archive.textContent = archiveLabel;
+    });
+  });
   remove.addEventListener('click', () => {
-    if (deleting) return;
-    deleting = true;
-    remove.disabled = true;
-    edit.disabled = true;
-    actions.disabled = true;
+    if (busy) return;
+    setBusy(true);
     remove.textContent = 'Deleting…';
     failure.hidden = true;
     void onDelete().catch(error => {
@@ -203,16 +231,13 @@ function renderBean(bean: Bean, sessionCount: number, onEdit: () => void, onDele
         : error instanceof DatabaseRuntimeError ? error.message : 'Could not delete this bean. Your data was preserved; please try again.';
       failure.hidden = false;
     }).finally(() => {
-      deleting = false;
-      remove.disabled = false;
-      edit.disabled = false;
-      actions.disabled = false;
+      setBusy(false);
       remove.textContent = 'Delete';
     });
   });
   summary.append(actions);
   surface.append(details, failure);
-  card.append(edit, remove, surface);
+  card.append(edit, archive, remove, surface);
   return card;
 }
 
@@ -248,13 +273,17 @@ export function createBeanManager(container: HTMLElement): { refresh: () => Prom
     </form>
     <p class="collection-warning form-error" role="alert" hidden></p>
     <section class="bean-collection" aria-labelledby="bean-list-heading">
-      <h2 id="bean-list-heading">Your beans <span class="bean-count"></span></h2>
+      <div class="bean-list-header">
+        <h2 id="bean-list-heading"><span class="bean-list-title">Your beans</span> <span class="bean-count"></span></h2>
+        <button class="bean-archive-toggle" type="button" aria-pressed="false" aria-controls="bean-list">Archived <span class="archived-count"></span></button>
+      </div>
+      <p class="collection-message form-message" role="status"></p>
       <div class="list-error" role="alert" hidden>
         <p>Your beans could not be loaded. Please try again.</p>
         <button class="secondary-button" type="button">Try again</button>
       </div>
       <p class="list-status" role="status"></p>
-      <div class="bean-list"></div>
+      <div id="bean-list" class="bean-list"></div>
     </section>`;
 
   const form = container.querySelector<HTMLFormElement>('form')!;
@@ -293,6 +322,13 @@ export function createBeanManager(container: HTMLElement): { refresh: () => Prom
   const collectionWarning = container.querySelector<HTMLElement>('.collection-warning')!;
   const list = container.querySelector<HTMLElement>('.bean-list')!;
   const count = container.querySelector<HTMLElement>('.bean-count')!;
+  const title = container.querySelector<HTMLElement>('.bean-list-title')!;
+  const archiveToggle = container.querySelector<HTMLButtonElement>('.bean-archive-toggle')!;
+  const archivedCount = container.querySelector<HTMLElement>('.archived-count')!;
+  const collectionMessage = container.querySelector<HTMLElement>('.collection-message')!;
+  // Active and archived beans are mutually exclusive views of the last loaded collection.
+  let showArchived = false;
+  let loaded: { beans: Bean[]; counts: Map<string, number> } | null = null;
   const listStatus = container.querySelector<HTMLElement>('.list-status')!;
   const listError = container.querySelector<HTMLElement>('.list-error')!;
   let refreshVersion = 0;
@@ -390,28 +426,8 @@ export function createBeanManager(container: HTMLElement): { refresh: () => Prom
     try {
       const [beans, counts] = await Promise.all([getBeans(), getBeanSessionCounts()]);
       if (version !== refreshVersion) return;
-      const byBean = new Map(counts.map(row => [row.bean_id, row.count]));
-      const expanded = list.querySelector<HTMLElement>('.bean-card.is-expanded')?.dataset.beanId;
-      list.replaceChildren(...beans.map(bean => renderBean(bean, byBean.get(bean.id) ?? 0, () => editBean(bean), async () => {
-        try { await deleteBean(bean.id); }
-        catch (failure) {
-          if (failure instanceof CommittedWriteError) {
-            await refresh();
-            collectionWarning.textContent = 'Deletion was applied, but storage could not be confirmed. Export a backup from IO before closing this tab.';
-            collectionWarning.hidden = false;
-            return;
-          }
-          throw failure;
-        }
-        await refresh();
-      })));
-      if (expanded) list.querySelector<HTMLElement>(`.bean-card[data-bean-id="${CSS.escape(expanded)}"] .bean-summary`)?.click();
-      if (!beans.length) {
-        const empty = textElement('div', '', 'empty-state');
-        empty.append(textElement('h3', 'No beans yet'), textElement('p', 'Add your first bean above to start your collection.'));
-        list.append(empty);
-      }
-      count.textContent = `(${beans.length})`;
+      loaded = { beans, counts: new Map(counts.map(row => [row.bean_id, row.count])) };
+      render();
     } catch (failure) {
       if (version === refreshVersion) listError.hidden = false;
       console.error('Could not load beans and brew history.', failure);
@@ -422,6 +438,68 @@ export function createBeanManager(container: HTMLElement): { refresh: () => Prom
       }
     }
   }
+
+  async function changeArchived(bean: Bean): Promise<void> {
+    const archived = !bean.archived_at;
+    try { await setBeanArchived(bean.id, archived); }
+    catch (failure) {
+      if (failure instanceof CommittedWriteError) {
+        await refresh();
+        collectionWarning.textContent = 'The change was applied, but storage could not be confirmed. Export a backup from IO before closing this tab.';
+        collectionWarning.hidden = false;
+        return;
+      }
+      throw failure;
+    }
+    collectionMessage.textContent = archived ? `Archived ${bean.name}. Open Archived to see it again.` : `Unarchived ${bean.name}.`;
+    await refresh();
+    // Focus was on the card that left this view; keep it in the collection.
+    if (!document.activeElement || document.activeElement === document.body) archiveToggle.focus({ preventScroll: true });
+  }
+
+  function render(): void {
+    if (!loaded) return;
+    const { beans, counts } = loaded;
+    const archivedBeans = beans.filter(bean => bean.archived_at)
+      .sort((a, b) => a.archived_at! < b.archived_at! ? 1 : a.archived_at! > b.archived_at! ? -1 : 0);
+    const visible = showArchived ? archivedBeans : beans.filter(bean => !bean.archived_at);
+    const expanded = list.querySelector<HTMLElement>('.bean-card.is-expanded')?.dataset.beanId;
+    list.replaceChildren(...visible.map(bean => renderBean(bean, counts.get(bean.id) ?? 0, () => editBean(bean), async () => {
+      try { await deleteBean(bean.id); }
+      catch (failure) {
+        if (failure instanceof CommittedWriteError) {
+          await refresh();
+          collectionWarning.textContent = 'Deletion was applied, but storage could not be confirmed. Export a backup from IO before closing this tab.';
+          collectionWarning.hidden = false;
+          return;
+        }
+        throw failure;
+      }
+      await refresh();
+    }, () => changeArchived(bean))));
+    if (expanded) list.querySelector<HTMLElement>(`.bean-card[data-bean-id="${CSS.escape(expanded)}"] .bean-summary`)?.click();
+    if (!visible.length) {
+      const [heading, text] = showArchived
+        ? ['No archived beans', 'Swipe a finished bean right and choose Archive. Its brew history stays available here.']
+        : archivedBeans.length ? ['No active beans', 'Add a bean above, or open Archived to unarchive one.']
+          : ['No beans yet', 'Add your first bean above to start your collection.'];
+      const empty = textElement('div', '', 'empty-state');
+      empty.append(textElement('h3', heading), textElement('p', text));
+      list.append(empty);
+    }
+    title.textContent = showArchived ? 'Archived beans' : 'Your beans';
+    count.textContent = `(${visible.length})`;
+    archivedCount.textContent = `(${archivedBeans.length})`;
+    archiveToggle.setAttribute('aria-pressed', String(showArchived));
+  }
+
+  function setShowArchived(value: boolean): void {
+    showArchived = value;
+    archiveToggle.setAttribute('aria-pressed', String(value));
+    collectionMessage.textContent = '';
+    render();
+  }
+  archiveToggle.addEventListener('click', () => setShowArchived(!showArchived));
 
   name.addEventListener('input', () => name.setCustomValidity(''));
   form.addEventListener('submit', (event) => {
@@ -449,6 +527,7 @@ export function createBeanManager(container: HTMLElement): { refresh: () => Prom
       resetEditor();
       if (original) setFormOpen(false);
       message.textContent = `${original ? 'Saved' : 'Added'} ${bean.name}.`;
+      if (!original && showArchived) setShowArchived(false);
       await refresh();
     } catch (failure) {
       console.error('Could not save bean.', failure);

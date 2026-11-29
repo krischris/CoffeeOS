@@ -24,6 +24,10 @@ export async function checkBackups({sync,evaluate,waitFor,reload}) {
  const source=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
  const photo=await (await import('/src/photos.ts')).compressBeanPhoto(new File([source],'photo.png',{type:'image/png'}));
  await db.addBean({name:'Photo',photo_webp:photo});
+ // Format 5 carries archived state: the example archives the bean without sessions.
+ const archivedBean=await db.setBeanArchived('no-sessions',true);
+ check(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(archivedBean.archived_at),'archived_at uses the UTC millisecond form');
+ check((await db.setBeanArchived('no-sessions',true)).archived_at===archivedBean.archived_at,'repeating archive keeps its timestamp');
  const expected=await state();
  const exported=await backups.saveBackup();window.__archive=exported;
  const unzipped=zip.unzipSync(exported.data);
@@ -31,6 +35,8 @@ export async function checkBackups({sync,evaluate,waitFor,reload}) {
  check(backups.inspectArchive(exported.data).every(e=>e.method===0),'STORE export');
  const manifest=JSON.parse(new TextDecoder().decode(unzipped['manifest.json']));
  check(manifest.tables[0].row_count===3 && manifest.tables[1].row_count===2,'counts');
+ check(manifest.format_version===5&&manifest.data_schema_version===3&&manifest.photo_encoding==='jpeg-webp-v1'&&exported.name.endsWith('-v5.coffeeos'),'format 5 manifest');
+ same(manifest.tables.find(t=>t.name==='beans').columns.at(-1),{name:'archived_at',logical_type:'timestamp_us_utc',nullable:true},'archived_at column contract');
  prepared=await backups.prepareBackup(exported.data);
  check(prepared.preview.beans.unchanged===3 && prepared.preview.brew_sessions.unchanged===2,'unchanged counts');
  await backups.confirmBackup(prepared);await backups.confirmBackup(prepared);same(await state(),expected,'repeat no duplication');
@@ -40,7 +46,9 @@ export async function checkBackups({sync,evaluate,waitFor,reload}) {
  const changedManifest=(fn)=>{const m=structuredClone(manifest);fn(m);return pack({...unzipped,'manifest.json':new TextEncoder().encode(JSON.stringify(m))});};
  const invalid=[
  ['truncated',exported.data.subarray(0,exported.data.length-4)],['junk',new Uint8Array([1,2,3])],
- ['version',changedManifest(m=>m.format_version=2)],['schema version',changedManifest(m=>m.data_schema_version=3)],
+ ['version',changedManifest(m=>m.format_version=2)],['schema version',changedManifest(m=>m.data_schema_version=2)],
+ ['format 4 label on schema 3 tables',changedManifest(m=>{m.format_version=4;m.data_schema_version=2;m.tables.find(t=>t.name==='beans').columns.pop();})],
+ ['future version',changedManifest(m=>{m.format_version=6;m.data_schema_version=4;})],
  ['hash',changedManifest(m=>m.tables[0].sha256='0'.repeat(64))],['count',changedManifest(m=>m.tables[0].row_count=999)],
  ['unit',changedManifest(m=>m.tables[1].columns[3].unit='kg')],['columns',changedManifest(m=>m.tables[0].columns.reverse())],
  ['negative',changedManifest(m=>m.tables[0].byte_length=-1)],['unsafe',changedManifest(m=>m.tables[0].row_count=Number.MAX_SAFE_INTEGER+1)],
@@ -85,6 +93,7 @@ export async function checkBackups({sync,evaluate,waitFor,reload}) {
  await db.importData([{target:'beans',name:'beans.csv',data:new TextEncoder().encode(beanCSV.replace('咖啡 ☕','Changed bean'))},
  {target:'brew_sessions',name:'sessions.csv',data:new TextEncoder().encode(sessionCSV.replace('Line 1','Changed comment'))}]);
  const changed=await state();
+ check(changed.beans.find(b=>b.id==='no-sessions').archived_at===archivedBean.archived_at,'historical CSV without archived_at keeps local archived state');
  prepared=await backups.prepareBackup(exported.data);check(prepared.preview.beans.updated===1 && prepared.preview.brew_sessions.updated===1,'updated counts');
  await db.addBean({name:'Intervening bean'});
  const stale=await backups.confirmBackup(prepared);check('revision'in stale,'stale preview applied');
@@ -157,6 +166,18 @@ export async function checkBackups({sync,evaluate,waitFor,reload}) {
    roundtripArchive=await backups.saveBackup();
    const roundtrip=await backups.unpackBackup(roundtripArchive.data);
    same(roundtrip.manifest.tables.map(t=>t.row_count),manifest.tables.map(t=>t.row_count),'roundtrip table counts');
+   // Format 4 lacks archived_at: merges never compare or clear it, and new beans arrive active.
+   const v4Bytes=new Uint8Array(await (await fetch('/docs/fixtures/example-v4.coffeeos')).arrayBuffer());
+   const v4=await backups.prepareBackup(v4Bytes);
+   check(v4.manifest.format_version===4&&!v4.preview.archivedSchema&&v4.preview.beans.updated===0&&v4.preview.beans.new===1&&v4.preview.beans.unchanged===2,'format 4 preview ignores archived state');
+   await backups.confirmBackup(v4);
+   const afterV4=await state();
+   check(afterV4.beans.find(b=>b.id==='no-sessions').archived_at===archivedBean.archived_at,'format 4 merge keeps local archived state');
+   check(afterV4.beans.filter(b=>!expected.beans.some(e=>e.id===b.id)).every(b=>b.archived_at===null),'format 4 beans arrive active');
+   same(afterV4.sessions,expected.sessions,'format 4 merge leaves sessions exact');
+   // Replacement restores exactly the older backup, in which every bean was active.
+   await backups.replaceBackup(await backups.prepareBackup(v4Bytes));
+   check((await state()).beans.length===3&&(await state()).beans.every(b=>b.archived_at===null),'format 4 replacement restores all beans active');
  }finally{
    await db.closeDB();
    if(idbDescriptor)Object.defineProperty(window,'indexedDB',idbDescriptor);else delete window.indexedDB;

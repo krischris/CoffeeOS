@@ -91,6 +91,27 @@ try {
       faults.build = 'candidate';
     }
     faults.failPhotoMigration = '';
+    // The pre-archive build opens the same storage after a failed archive upgrade.
+    // Older baselines commit their photo migrations first, so only the recent one applies.
+    const needsOnlyArchiveMigration = seeded.beans.every(bean => 'photo_webp' in bean && !('archived_at' in bean));
+    for (const failure of needsOnlyArchiveMigration ? (mode === 'opfs' ? ['copy', 'alter'] : ['copy']) : []) {
+      faults.failArchiveMigration = failure;
+      await api('/url', {url:base});
+      await waitFor(`document.querySelector('.startup-status[role="alert"]')`).catch(async error => {
+        const page = await evaluate(`return {injected:'__failArchiveMigration' in window,mode:(await getDB())?.getStorageMode?.() ?? null,
+          status:document.querySelector('.startup-status')?.textContent ?? null,columns:await (await getDB())?.exportData?.('csv').then(files=>new TextDecoder().decode(files[0].data).split('\\n')[0],()=>null)};`).catch(String);
+        throw new Error(`Archive ${failure} fault did not stop startup: ${JSON.stringify(page)}`, {cause:error});
+      });
+      assert.equal(await evaluate('return (await getDB()).getStorageMode();'), null);
+      faults.failArchiveMigration = '';
+      faults.build = 'previous';
+      await api('/refresh', {}); await ready();
+      assert.deepEqual(await evaluate('const db=await getDB();return {beans:await db.getBeans(),sessions:await db.getBrewSessions()};'), {beans:seeded.beans,sessions:seeded.sessions}, 'failed archive '+failure+' keeps the previous build working');
+      await evaluate('await (await getDB()).closeDB();');
+      await api('/url', {url:'about:blank'});
+      faults.build = 'candidate';
+    }
+    faults.failArchiveMigration = '';
     await api('/url', {url:base}); await ready();
     await evaluate(`const reg = await navigator.serviceWorker.getRegistration(); await reg.update();
       const worker = reg.installing || reg.waiting;
@@ -99,11 +120,12 @@ try {
     const state = () => evaluate(`const db = await getDB(); return {beans:await db.getBeans(), sessions:await db.getBrewSessions()};`);
     const migrated = await state();
     const migratedById = new Map(migrated.beans.map(bean=>[bean.id,bean]));
-    const expected = {beans:seeded.beans.map(bean => ({photo_jpeg:null, photo_webp:null, ...bean,
+    const expected = {beans:seeded.beans.map(bean => ({photo_jpeg:null, photo_webp:null, archived_at:null, ...bean,
       ...(migratedById.get(bean.id)?.photo_webp ? {photo_jpeg:null,photo_webp:migratedById.get(bean.id).photo_webp} : {})})), sessions:seeded.sessions};
     const convertsJPEG = Boolean(seeded.bean.photo_jpeg) && !('photo_webp' in seeded.bean);
     if(convertsJPEG) assert.ok(expected.beans.find(bean=>bean.id===seeded.bean.id).photo_webp,'old readable JPEG was converted');
-    else assert.deepEqual(expected.beans.find(bean=>bean.id===seeded.bean.id),{photo_jpeg:null,photo_webp:null,...seeded.bean},'already migrated builds preserve photo fields');
+    else assert.deepEqual(expected.beans.find(bean=>bean.id===seeded.bean.id),{photo_jpeg:null,photo_webp:null,archived_at:null,...seeded.bean},'already migrated builds preserve photo fields');
+    assert.ok(expected.beans.every(bean=>bean.archived_at===null),'upgraded beans start active');
     for(const bean of expected.beans)if(bean.photo_webp){
       assert.ok(bean.photo_webp.startsWith('data:image/webp;base64,'));
       assert.ok(Buffer.from(bean.photo_webp.split(',')[1],'base64').length<=100000);
@@ -125,6 +147,12 @@ try {
         return [await db.hashBackupContents((await db.captureDriveSnapshot()).snapshot.data),await db.hashBackupContents({beans:new Uint8Array(files[0].data),brew_sessions:new Uint8Array(files[1].data)})];`);
       if(convertsJPEG) assert.notEqual(hashes[0],hashes[1],'explicit JPEG conversion changes only photo representation');
       else assert.equal(hashes[0],hashes[1],'recent-build content fingerprint is unchanged');
+      // The immutable pre-archive copy holds the collection exactly as the previous build left it.
+      const archiveRecovery=await evaluate(`const db=await getDB();
+        const store=await new Promise((resolve,reject)=>{const r=indexedDB.open('coffeos-snapshots',1);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+        const record=await new Promise((resolve,reject)=>{const r=store.transaction('snapshots').objectStore('snapshots').get('schema-v3-before-archive');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+        store.close();return record?await db.hashBackupContents(record):null;`);
+      assert.equal(archiveRecovery,hashes[1],'schema-v3-before-archive retains the pre-upgrade collection');
     }
     for (const backup of seeded.backups) {
       await evaluate(`await (await getDB()).importData(${JSON.stringify(backup)}.map(f => ({...f, data:new Uint8Array(f.data)})),{preserveLegacyPhotos:true,preserveLegacyText:true});`);
@@ -132,14 +160,14 @@ try {
       assert.deepEqual(await state(), expected);
     }
     const legacyExport=await evaluate(`const b=await getBackups();return (await b.prepareBackup((await b.saveBackup()).data)).manifest.format_version;`);
-    assert.equal(legacyExport,4,'previous-build whitespace fields and damaged photos export readable format 4');
+    assert.equal(legacyExport,5,'previous-build whitespace fields and damaged photos export readable format 5');
     await evaluate(`const b=await getBackups(),db=await getDB();const saved=await b.saveBackup(),hash=await db.hashBackupContents((await db.captureDriveSnapshot()).snapshot.data);await b.replaceBackup(await b.prepareBackup(saved.data));if(await db.hashBackupContents((await db.captureDriveSnapshot()).snapshot.data)!==hash)throw Error('v3 upgrade roundtrip changed records');`);
     if(seeded.legacyPhoto) {
       await evaluate(`await (await getDB()).deleteBean('${seeded.legacyPhoto.id}');`);
       expected.beans=expected.beans.filter(bean=>bean.id!==seeded.legacyPhoto.id);
       seeded.beans=seeded.beans.filter(bean=>bean.id!==seeded.legacyPhoto.id);
     }
-    console.log('PASS previous-build photo fields survive replacement/reload, old CSV/Parquet imports and format 4 export; JPEG conversion:',convertsJPEG);
+    console.log('PASS previous-build photo fields survive replacement/reload, old CSV/Parquet imports and format 5 export; JPEG conversion:',convertsJPEG);
     await evaluate(`await (await getDB()).closeDB();`);
     const beforeFailure = await durableState(evaluate);
     faults.failStartup = true;
@@ -171,11 +199,21 @@ try {
     expected.beans=expected.beans.map(bean=>bean.id===added.bean.id?{...bean,name:'Edited after upgrade'}:bean);
     expected.sessions=expected.sessions.map(item=>item.bean_id===added.bean.id?{...item,bean_name:'Edited after upgrade'}:item);
     await api('/refresh',{});await ready();assert.deepEqual(await state(),expected);
+    // Archiving after the upgrade persists, hides only the feed sessions and reverses exactly.
+    const archivedAfter=await evaluate(`const db=await getDB();return await db.setBeanArchived(${JSON.stringify(added.bean.id)},true);`);
+    assert.ok(archivedAfter.archived_at,'archive after upgrade');
+    expected.beans=expected.beans.map(bean=>bean.id===added.bean.id?{...bean,archived_at:archivedAfter.archived_at}:bean);
+    await api('/refresh',{});await ready();assert.deepEqual(await state(),expected);
+    assert.deepEqual(await evaluate(`return (await (await getDB()).getBrewSessions(undefined,undefined,{excludeArchived:true})).map(s=>s.id);`),
+      expected.sessions.filter(item=>item.bean_id!==added.bean.id).map(item=>item.id),'feed excludes archived sessions after reload');
+    await evaluate(`await (await getDB()).setBeanArchived(${JSON.stringify(added.bean.id)},false);`);
+    expected.beans=expected.beans.map(bean=>bean.id===added.bean.id?{...bean,archived_at:null}:bean);
+    await api('/refresh',{});await ready();assert.deepEqual(await state(),expected);
     await evaluate(`await (await getDB()).deleteBean(${JSON.stringify(added.bean.id)});`);
     expected.beans=expected.beans.filter(bean=>bean.id!==added.bean.id);
     expected.sessions=expected.sessions.filter(item=>item.bean_id!==added.bean.id);
     await api('/refresh',{});await ready();assert.deepEqual(await state(),expected);
-    console.log('PASS', mode, 'previous-build compatibility, exact fields/recoveries, old CSV/Parquet, failed migration/open, lock and edit/write/delete/reload');
+    console.log('PASS', mode, 'previous-build compatibility, exact fields/recoveries, old CSV/Parquet, failed migration/open, lock and edit/archive/write/delete/reload');
     await browser.close();
   }
 } finally {

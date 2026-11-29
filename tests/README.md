@@ -112,7 +112,7 @@ it writes ignored logs/summary and leaves `TESTS.md` unchanged. Existing
 `test:safari`, `test:photos`, etc. remain available for focused development.
 Photo/review checks build and serve their own current-production fixture on port
 5175; other direct commands still need their documented servers/endpoints.
-Browser-generated example archives now go to `.cache/backups/example-v4.coffeeos`, never tracked `docs/fixtures/`.
+Browser-generated example archives now go to `.cache/backups/example-v5.coffeeos`, never tracked `docs/fixtures/`.
 Managed runs set `TEST_BACKUP_DIR` to their unique artifact directory, preventing
 stale optional Python/round-trip fixtures from contaminating another run.
 

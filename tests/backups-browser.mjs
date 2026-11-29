@@ -54,7 +54,7 @@ try {
    assert.ok(result.roundtrip?.length>0,'Round-trip archive was generated');
  }
  mkdirSync(output,{recursive:true});
- if(result.example)writeFileSync(output+'/example-v4.coffeeos',new Uint8Array(result.example));
+ if(result.example)writeFileSync(output+'/example-v5.coffeeos',new Uint8Array(result.example));
  console.log('Measurements:',result.measurements);
  if(result.roundtrip)writeFileSync(output+'/roundtrip.coffeeos',new Uint8Array(result.roundtrip));
  writeFileSync(output+(process.env.TEST_MEMORY_ONLY ? '/stress.json' : '/measured.json'),JSON.stringify(result.measurements,null,2)+'\n');

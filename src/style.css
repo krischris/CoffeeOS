@@ -10,6 +10,8 @@
   --background: #0e1222;
   --surface: #191d2d;
   --surface-raised: #252939;
+  /* Archived beans: a subtly lighter, more neutral gray between surface and pressed. */
+  --surface-archived: #20222b;
   --border: #363c50;
   --input-border: #62697f;
   --text: #f5f4f8;
@@ -261,7 +263,14 @@ fieldset:disabled button { cursor: wait; }
 .list-error { margin-bottom: 20px; }
 .list-error p { margin: 0 0 12px; }
 .bean-collection { margin-top: 36px; }
-.bean-count { color: var(--muted); font-weight: 400; }
+.bean-list-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
+.bean-collection .bean-list-header h2 { min-width: 0; margin: 0; }
+.bean-count, .archived-count { color: var(--muted); font-weight: 400; }
+/* Same tap-to-activate treatment as the brew session Filter toggle. */
+.bean-archive-toggle { flex: 0 0 auto; min-height: 44px; padding: 10px 12px; border: 0; border-radius: 10px; background: transparent; color: var(--muted); font: inherit; font-size: 15px; font-weight: 600; cursor: pointer; }
+.bean-archive-toggle[aria-pressed='true'] { background: var(--surface-raised); color: var(--accent); }
+.bean-archive-toggle[aria-pressed='true'] .archived-count { color: inherit; }
+.collection-message { margin: 0 0 16px; }
 .bean-list { display: grid; gap: 20px; }
 .bean-card { min-width: 0; overflow-wrap: anywhere; }
 .bean-card.bean-card { position: relative; padding: 0; overflow: hidden; }
@@ -275,13 +284,16 @@ details[open] > .bean-summary { margin-bottom: 12px; }
 .bean-actions { position: absolute; top: 12px; right: 8px; width: 44px; height: 44px; border: 0; background: transparent; color: var(--muted); cursor: pointer; }
 .bean-delete, .session-delete { position: absolute; inset: 0 0 0 auto; width: 96px; min-height: 44px; border: 0; background: #a72c3c; color: white; font: inherit; font-weight: 650; cursor: pointer; }
 .bean-edit { position: absolute; inset: 0 auto 0 0; width: 96px; min-height: 44px; border: 0; background: #f5c542; color: #241c06; font: inherit; font-weight: 650; cursor: pointer; }
-.edit-revealed > .bean-surface { transform: translateX(96px); }
+.bean-archive { position: absolute; inset: 0 auto 0 96px; width: 96px; min-height: 44px; border: 0; background: #2a66cc; color: white; font: inherit; font-weight: 650; cursor: pointer; }
+.edit-revealed > .bean-surface { transform: translateX(192px); }
 .bean-card.bean-card.actions-revealed { padding-bottom: 48px; }
-.actions-revealed > :is(.bean-edit, .bean-delete) { top: auto; bottom: 0; width: 50%; height: 48px; }
+.actions-revealed > :is(.bean-edit, .bean-archive, .bean-delete) { top: auto; bottom: 0; width: calc(100% / 3); height: 48px; }
+.actions-revealed > .bean-archive { left: calc(100% / 3); }
+.bean-card.is-archived, .bean-card.is-archived > .bean-surface:not(.is-pressed) { background: var(--surface-archived); }
 .delete-revealed > :is(.bean-surface, .session-surface) { transform: translateX(-96px); }
 :is(.bean-surface, .session-surface).is-pressed { background: var(--surface-raised); }
 :is(.bean-surface, .session-surface).is-swiping { transition: none; will-change: transform; user-select: none; -webkit-user-select: none; }
-.bean-edit:disabled, .bean-delete:disabled, .session-delete:disabled { opacity: .65; }
+.bean-edit:disabled, .bean-archive:disabled, .bean-delete:disabled, .session-delete:disabled { opacity: .65; }
 @media (prefers-reduced-motion: reduce) { .bean-surface, .session-card .session-surface { transition: none; } }
 .bean-card h3 { margin: 0; font-size: 20px; font-weight: 650; }
 .bean-dates { display: flex; flex-wrap: wrap; gap: 12px 28px; margin: 16px 0; }

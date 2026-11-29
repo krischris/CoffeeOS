@@ -64,7 +64,9 @@ export async function checkSwipeRows({sync, evaluate, waitFor, api, showWindow})
       assert.equal(await touchMove(direction*32,60,1,false),false,'non-cancelable touchmove is tolerated');
       await event('pointermove',direction*60,-80);
       assert.equal((await state()).x,direction*60,kind+' locked swipe follows horizontal movement through opposite vertical drift');
-      await event('pointerup',direction*60,-80);await settled(direction*96);
+      // Beans reveal Edit and Archive together on the right: two 96px actions.
+      await event('pointerup',direction*60,-80);await settled(bean&&direction>0?192:direction*96);
+      if(bean) assert.equal(await sync(`return document.querySelector('${selector} .bean-archive').hidden;`),direction<0,'Archive accompanies Edit only');
       assert.equal(await touchMove(direction*60,-80),false,'scroll guard ends on release');
       await sync(`document.querySelector('${menu}').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));`);await settled(0);
     }
@@ -104,7 +106,7 @@ export async function checkSwipeRows({sync, evaluate, waitFor, api, showWindow})
     await event('pointerdown');await event('pointermove',-25,1);await event('pointerup',-25,1);await settled(0);
     assert.equal((await state()).remove,true,'short horizontal drag snaps closed');
     await event('pointerdown');await event('pointermove',500,1);
-    const right=await state();assert.ok(right.x<=(bean?112:16),'bounded overscroll');
+    const right=await state();assert.ok(right.x<=(bean?208:16),'bounded overscroll');
     if(bean) assert.equal(await sync(`return document.querySelector('${selector} .bean-edit').inert;`),true);
     await event('pointercancel',500,1);await settled(0);
 

@@ -181,7 +181,10 @@ async function main() {
         result.command = [command, ...args];
         console.log(`START ${suite.id}`);
         const outcome = await runCommand(command, args, { log: result.log, env, timeoutMs: suite.timeoutMs ?? 1_200_000, signal: controller.signal });
-        result.status = outcome.code === 0 && !outcome.timedOut && !outcome.aborted ? 'passed' : 'failed';
+        const finished = !outcome.timedOut && !outcome.aborted;
+        // 75: every check passed, but the suite worked around a known fault. Not a clean pass.
+        result.status = finished && outcome.code === 0 ? 'passed' : finished && outcome.code === 75 ? 'unstable' : 'failed';
+        if (result.status === 'unstable') result.reason = readFileSync(result.log, 'utf8').trim().split('\n').findLast(line => line.startsWith('UNSTABLE:')) ?? 'See log';
         if (suite.discovery && result.status === 'passed') {
           const tap = readFileSync(result.log, 'utf8');
           const skipped = [...tap.matchAll(/^# (skipped|todo) ([1-9]\d*)\s*$/gm)];
@@ -230,7 +233,8 @@ async function main() {
     }
   }
   const issues = summary.results.filter(result => result.status !== 'passed');
-  console.log(`${summary.results.length - issues.length} passed; ${issues.length} failed/blocked. Summary: ${directory}/summary.json`);
+  const unstable = issues.filter(result => result.status === 'unstable').length;
+  console.log(`${summary.results.length - issues.length} passed; ${issues.length - unstable} failed/blocked${unstable ? `; ${unstable} unstable (checks passed after a workaround)` : ''}. Summary: ${directory}/summary.json`);
   console.log(selected ? 'Focused run; TESTS.md unchanged.' : 'Full run findings: TESTS.md (existing unresolved findings retained).');
   if (summary.optedOut.length) console.log(`${summary.optedOut.length} opt-in suites excluded; see summary.optedOut. Use --browser all and/or --extended to include them.`);
   console.log('Unverified manual gates: ' + summary.manual.join('; '));

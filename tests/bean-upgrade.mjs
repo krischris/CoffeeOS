@@ -2,19 +2,15 @@ import assert from 'node:assert/strict';
 import {startFixtureServer} from './fixture-server.mjs';
 import {fixtureBrowser} from './fixture-browser.mjs';
 import {durableState} from './startup-checks.mjs';
+import {createReady, unstableExitCode} from './engine-stall.mjs';
 await import('./prepare-bean-upgrade.mjs');
 const browser = await fixtureBrowser();
 const host = await startFixtureServer('.cache/bean-upgrade', 'previous');
 const {faults} = host;
 const {api, sync, evaluate, waitFor} = browser;
-// In Firefox the engine now and then never loads after the many failed starts and closed
-// pages of this suite, in released builds and in the current one. As a user would, reload
-// once. The log shows it, and every record is still compared afterwards.
-const ready = () => browser.ready().catch(async error => {
-  if (!error.message.startsWith('Startup timed out')) throw error;
-  console.log('The engine did not load; reloading once:', faults.build);
-  await api('/refresh', {}); await browser.ready();
-});
+const stalls = [];
+const ready = createReady({browser, firefox:process.env.TEST_FIREFOX, build:() => faults.build, stalls});
+faults.traceEngine = true;
 const base = 'http://127.0.0.1:5175/CoffeeOS/';
 async function checkIsolationWorker() {
   const worker = await fetch(new URL('coi-serviceworker.js', base));
@@ -29,6 +25,7 @@ try {
   for (const mode of [process.env.TEST_STORAGE_MODE ?? (process.env.TEST_FIREFOX ? 'opfs' : 'indexeddb')]) {
     faults.build = 'previous';
     await browser.open(base);
+    await ready();
     await browser.useBackend(mode);
     const seeded = await evaluate(`const db = await getDB();
       const canvas=document.createElement('canvas');canvas.width=16;canvas.height=16;canvas.getContext('2d').fillRect(0,0,16,16);
@@ -270,4 +267,9 @@ try {
   }
 } finally {
   try {await browser.close();} finally {await host.close();}
+}
+if (stalls.length) {
+  // Every record check above passed, but this was not a clean run.
+  console.log(`UNSTABLE: ${stalls.length} of this suite's starts needed a reload because the database worker never loaded (${stalls.join(', ')})`);
+  process.exitCode = unstableExitCode;
 }

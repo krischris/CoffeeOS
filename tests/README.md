@@ -129,7 +129,10 @@ coverage is never reported as passed or as a missing-browser blocker. `--extende
 adds profiling only and never enables Firefox.
 
 Any failed, timed-out, interrupted or blocked selected automated check makes the
-run exit nonzero. Non-focused runs add actionable findings to `TESTS.md`. Successful full runs
+run exit nonzero. So does an **unstable** suite: all its checks passed, but only after a
+workaround for a known fault. Today that is one reload in the upgrade suites, and only when
+Firefox never loads the database worker of a page's first engine (`tests/engine-stall.mjs`).
+The log keeps the state from before the reload. Non-focused runs add actionable findings to `TESTS.md`. Successful full runs
 leave it zero-byte unless prior unresolved findings exist. Only implementers
 resolve/remove findings after fixes and focused verification; neither a narrower
 rerun nor a passing unrelated suite clears a finding. Detailed successful-run

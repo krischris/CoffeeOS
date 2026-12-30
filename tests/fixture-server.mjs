@@ -1,12 +1,13 @@
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { resolve, extname } from 'node:path';
+import { engineTrace } from './engine-stall.mjs';
 export async function startFixtureServer(root, initialBuild = 'candidate') {
-  const faults = {build: initialBuild, failStartup: false, failPhotoMigration: '', failArchiveMigration: '', failEditTimeMigration: '', failAfterCopies: '', failCheckpoint: false, holdStartup: false, failWorker: ''};
+  const faults = {build: initialBuild, failStartup: false, failPhotoMigration: '', failArchiveMigration: '', failEditTimeMigration: '', failAfterCopies: '', traceEngine: false, failCheckpoint: false, holdStartup: false, failWorker: ''};
   const mime = {'.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm'};
   const server = createServer(async (req, res) => {
     try {
-      const {build, failStartup, failPhotoMigration, failArchiveMigration, failEditTimeMigration, failAfterCopies, failCheckpoint, holdStartup, failWorker} = faults;
+      const {build, failStartup, failPhotoMigration, failArchiveMigration, failEditTimeMigration, failAfterCopies, traceEngine, failCheckpoint, holdStartup, failWorker} = faults;
       const requested = new URL(req.url, 'http://localhost');
       const path = requested.pathname;
       if (!path.startsWith('/CoffeeOS/')) { res.writeHead(404).end(); return; }
@@ -29,6 +30,7 @@ export async function startFixtureServer(root, initialBuild = 'candidate') {
       if (relative === 'index.html' && failPhotoMigration) data = Buffer.from(data.toString().replace('<head>', `<head><script>window.__failPhotoMigration=${failPhotoMigration === 'alter'}; for(const method of ['put','add']){const store=IDBObjectStore.prototype[method]; IDBObjectStore.prototype[method]=function(value,key){if(${failPhotoMigration === 'copy'} && String(key).startsWith('schema-v1-before-photos')) throw new Error('Injected recovery-copy failure');return store.call(this,value,key);};}</script>`));
       if (relative === 'index.html' && failArchiveMigration) data = Buffer.from(data.toString().replace('<head>', `<head><script>window.__failArchiveMigration=${failArchiveMigration === 'alter'}; for(const method of ['put','add']){const store=IDBObjectStore.prototype[method]; IDBObjectStore.prototype[method]=function(value,key){if(${failArchiveMigration === 'copy'} && String(key).startsWith('schema-v3-before-archive')) throw new Error('Injected archive recovery-copy failure');return store.call(this,value,key);};}</script>`));
       if (relative === 'index.html' && failEditTimeMigration) data = Buffer.from(data.toString().replace('<head>', `<head><script>window.__failEditTimeMigration=${failEditTimeMigration === 'alter'}; for(const method of ['put','add']){const store=IDBObjectStore.prototype[method]; IDBObjectStore.prototype[method]=function(value,key){if(${failEditTimeMigration === 'copy'} && String(key).startsWith('schema-v4-before-edit-time')) throw new Error('Injected edit-time recovery-copy failure');return store.call(this,value,key);};}</script>`));
+      if (relative === 'index.html' && traceEngine) data = Buffer.from(data.toString().replace('<head>', () => '<head>' + engineTrace));
       // Stops after the recovery copies, where IndexedDB collections have no ALTER to fail.
       if (relative === 'index.html' && failAfterCopies) data = Buffer.from(data.toString().replace('<head>', `<head><script>const markerGet=IDBObjectStore.prototype.get;IDBObjectStore.prototype.get=function(key){if(key==='photo-webp-migration-v1')throw new Error('Injected failure after the recovery copies');return markerGet.call(this,key);};</script>`));
       if (relative === 'index.html' && failCheckpoint) data = Buffer.from(data.toString().replace('<head>', '<head><script>window.__failCheckpoint=true;</script>'));

@@ -137,19 +137,20 @@ test('focused CLI isolates artifacts, reports failure, continues and leaves hand
   symlinkSync(resolve('node_modules'), join(root, 'node_modules'), 'dir');
   writeFileSync(join(root, 'tests/suites.mjs'), `export const supportFiles=['tests/suites.mjs']; export const registeredSuites=[
     {id:'broken',file:'tests/broken.mjs'}, {id:'next',file:'tests/next.mjs'},
-    {id:'blocked',file:'tests/next.mjs',depends:['broken']},
+    {id:'blocked',file:'tests/next.mjs',depends:['broken']}, {id:'unstable',file:'tests/unstable.mjs'},
     {id:'optional-firefox',file:'tests/optional.mjs',browser:'firefox'},
     {id:'optional-profile',file:'tests/optional.mjs',browser:'safari',extended:true}
   ];`);
   writeFileSync(join(root, 'tests/broken.mjs'), 'console.error("fixture failure");process.exit(4)');
   writeFileSync(join(root, 'tests/next.mjs'), 'if(process.env.TEST_REVIEW_ONLY || process.env.TEST_FIREFOX || process.env.TEST_MVP) throw Error("inherited narrowing flag"); console.log("fixture next")');
+  writeFileSync(join(root, 'tests/unstable.mjs'), 'console.log("UNSTABLE: one reload");process.exitCode=75');
   writeFileSync(join(root, 'tests/optional.mjs'), 'throw Error("opt-in suite executed")');
   writeFileSync(join(root, 'TESTS.md'), 'Existing finding\n');
   // Git is deliberately unavailable in the fixture; supply a tiny local executable.
   const bin = join(root, 'bin'); mkdirSync(bin);
   writeFileSync(join(bin, 'git'), '#!/bin/sh\nif [ "$1" = "rev-parse" ]; then echo fixture; fi\n', { mode: 0o755 });
   const log = join(root, 'cli.log');
-  const outcome = await runCommand(process.execPath, ['scripts/test-harness.mjs', '--only', 'broken,next,blocked'], {
+  const outcome = await runCommand(process.execPath, ['scripts/test-harness.mjs', '--only', 'broken,next,blocked,unstable'], {
     cwd: root, env: { ...process.env, TEST_REVIEW_ONLY: 'runtime', TEST_FIREFOX: '1', TEST_MVP: '1', PATH: `${bin}:${process.env.PATH}` }, log,
   });
   assert.equal(outcome.code, 1, readFileSync(log, 'utf8'));
@@ -158,6 +159,12 @@ test('focused CLI isolates artifacts, reports failure, continues and leaves hand
   assert.equal(summary.results.find(item => item.id === 'broken').status, 'failed');
   assert.equal(summary.results.find(item => item.id === 'next').status, 'passed');
   assert.equal(summary.results.find(item => item.id === 'blocked').status, 'blocked');
+  const unstable = summary.results.find(item => item.id === 'unstable');
+  assert.deepEqual([unstable.status, unstable.reason], ['unstable', 'UNSTABLE: one reload'], 'a worked-around suite is neither passed nor failed');
+  assert.match(readFileSync(log, 'utf8'), /1 unstable/);
+  const onlyUnstable = await runCommand(process.execPath, ['scripts/test-harness.mjs', '--only', 'unstable'], { cwd: root, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, log });
+  assert.equal(onlyUnstable.code, 1, 'an unstable suite is not a clean run');
+  writeFileSync(join(root, 'tests/unstable.mjs'), 'console.log("stable fixture")');
   assert.equal(readFileSync(join(root, 'TESTS.md'), 'utf8'), 'Existing finding\n');
   assert.equal(existsSync(join(root, '.cache/test-harness.lock')), false);
 

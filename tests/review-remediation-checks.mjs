@@ -164,7 +164,7 @@ export async function checkReviewRemediation({sync, evaluate, waitFor, api, read
     for(let i=0;i<4;i++) {
       const current=(await db.getBeans()).find(v=>v.id===large.id);
       await db.updateBean(large.id,{...current,name:'Photo-heavy recovery '+i});
-      await b.confirmBackup(await b.prepareBackup(largeArchive.data));
+      await b.confirmBackup(await b.prepareBackup(largeArchive.data),'backup');
     }
     await b.replaceBackup(await b.prepareBackup(before.data));
     const store=await new Promise((resolve,reject)=>{const r=indexedDB.open('coffeos-snapshots',1);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});

@@ -2,7 +2,12 @@ import assert from 'node:assert/strict';
 /** Exercise current production backup controls with a populated collection. */
 export async function checkBackupUpgrade({sync,evaluate,waitFor,api,ready,state}) {
  const before=await state();
- const originalHash=await evaluate(`const db=await getDB();return db.hashBackupContents((await db.captureDriveSnapshot()).snapshot.data);`);
+ // An override counts as an edit made now, so compare every other stored value exactly.
+ const contentHash=()=>evaluate(`const db=await getDB(),prototype=window.__testConnection.prototype,query=prototype.query;
+   prototype.query=function(sql){return query.call(this,sql.replace(/^COPY (beans|brew_sessions) TO /,'COPY (SELECT * EXCLUDE (updated_at) FROM $1) TO '));};
+   let snapshot;try{({snapshot}=await db.captureDriveSnapshot());}finally{prototype.query=query;}
+   return db.hashBackupContents(snapshot.data);`);
+ const originalHash=await contentHash();
  await evaluate(`window.__upgradeBackup=await (await getBackups()).saveBackup();`);
  await sync(`document.querySelector('#tab-io').click();document.querySelector('.save-backup').click();`);
  await waitFor(`document.querySelector('#io > div').getAttribute('aria-busy') === 'false'`);
@@ -20,7 +25,7 @@ export async function checkBackupUpgrade({sync,evaluate,waitFor,api,ready,state}
  assert.equal(await sync(`return document.querySelector('.import-error').hidden;`),true,await sync(`return document.querySelector('.import-error').textContent;`));
  assert.deepEqual(await state(),before);
  await api('/refresh',{});await ready();assert.deepEqual(await state(),before);
- assert.equal(await evaluate(`const db=await getDB();return db.hashBackupContents((await db.captureDriveSnapshot()).snapshot.data);`),originalHash,'logical hash survives production merge/reload');
+ assert.equal(await contentHash(),originalHash,'logical hash survives production merge/reload');
  const recovery=await evaluate(`const db=await getDB(),b=await getBackups();const copies=await db.listImportRecoveries();const file=await b.packageBackup(await db.readImportRecovery(copies[0].key));const prepared=await b.prepareBackup(file.data);return {copies:copies.length,differing:prepared.preview.beans.updated+prepared.preview.beans.kept};`);
  assert.ok(recovery.copies>=1);assert.equal(recovery.differing,1);
  console.log('PASS current production /CoffeeOS/ archive download, preview-only selection, explicit atomic merge, recovery download and reload');

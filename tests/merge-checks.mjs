@@ -246,6 +246,10 @@ export async function checkEditTimes({evaluate}) {
     check(await time('beans','last')==='9999-12-31 23:59:59.999999'&&(await rows()).beans.last.name==='Changed last','the last valid time stays valid');
     check((await time('beans','unknown'))>'2026-','an edit makes an unknown time known');
     await b.prepareBackup((await b.saveBackup()).data);
+    // The engine traps on more than about 1 MB of parameters; editing a bean with a larger photo sends none of it.
+    const large='data:image/jpeg;base64,/9j/'+'A'.repeat(1200000)+'/9k=';
+    await load([bean('large','Large',null,null,large)]);const big=(await db.getBeans()).find(item=>item.id==='large');
+    check((await db.updateBean('large',{...big,name:'Renamed'},big)).photo_jpeg===large,'a large photo survives an edit');
     // An edit made elsewhere since the form opened is still a conflict.
     const stale=(await db.getBeans()).find(item=>item.id==='unknown');
     await load([bean('unknown','Imported meanwhile','2095-01-01')]);

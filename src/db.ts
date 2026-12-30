@@ -676,15 +676,15 @@ function editTime(now: string, ...previous: string[]): string {
   return `LEAST(GREATEST(CAST(${now} AS TIMESTAMP), ${previous.map(time => `${time} + INTERVAL 1 MICROSECOND`).join(', ')}), TIMESTAMP '9999-12-31 23:59:59.999999')`;
 }
 
-/** Save a user's edit and its edit time together. A save that changes nothing writes neither. */
+/** Save a user's edit and its edit time together. A save that changes nothing writes neither.
+ * Each value is bound once: the engine traps on more than about 1 MB of parameters. */
 async function saveEdit(state: Database, table: typeof tables[number], id: string, input: Record<string, SQLValue | undefined>): Promise<void> {
   const fields = Object.entries(input).filter((field): field is [string, SQLValue] => field[1] !== undefined);
   const schema: Record<string, string> = ioSchema[table];
-  const value = ([key]: [string, SQLValue]) => `CAST(? AS ${schema[key]})`;
-  const values = fields.map(field => field[1]);
-  await write(state, `UPDATE ${table} SET ${fields.map(field => `"${field[0]}" = ${value(field)}`).join(', ')}, updated_at = ${editTime('?', 'updated_at')}
-    WHERE id = ? AND (${fields.map(field => `"${field[0]}" IS DISTINCT FROM ${value(field)}`).join(' OR ')})`,
-    [...values, new Date().toISOString(), id, ...values]);
+  await write(state, `UPDATE ${table} SET ${fields.map(([key]) => `"${key}" = edit."${key}"`).join(', ')}, updated_at = ${editTime('edit.now', `${table}.updated_at`)}
+    FROM (SELECT CAST(? AS TIMESTAMP) AS now, ${fields.map(([key]) => `CAST(? AS ${schema[key]}) AS "${key}"`).join(', ')}) edit
+    WHERE ${table}.id = ? AND (${fields.map(([key]) => `${table}."${key}" IS DISTINCT FROM edit."${key}"`).join(' OR ')})`,
+    [new Date().toISOString(), ...fields.map(([, value]) => value), id]);
 }
 
 /** `archivedFirst` lists archived beans newest first by their full-precision archive
@@ -730,7 +730,9 @@ export async function updateBean(id: string, input: Pick<Bean, 'name' | 'roast_d
     // and rejects beans referenced by sessions. Update non-key fields only,
     // then read the result while still holding the serialized database queue.
     await saveEdit(state, 'beans', id, { name: input.name, roast_date: input.roast_date, freeze_date: input.freeze_date,
-      photo_jpeg: input.photo_jpeg, photo_webp: input.photo_webp });
+      // An unchanged photo stays where it is, however large.
+      photo_jpeg: input.photo_jpeg === existing.photo_jpeg ? undefined : input.photo_jpeg,
+      photo_webp: input.photo_webp === existing.photo_webp ? undefined : input.photo_webp });
     const [bean] = await queryRows<Bean>(state.connection, `SELECT ${beanColumns} FROM beans WHERE id = ?`, [id]);
     return bean;
   });

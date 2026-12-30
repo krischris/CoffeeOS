@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {createReady} from './engine-stall.mjs';
+import {createStarts} from './engine-stall.mjs';
 
 const loading = 'Loading the database worker and Wasm';
 const stalledWorker = {engine: {workers: 1, loaded: false}, phase: loading};
@@ -10,10 +10,12 @@ function start(first, {firefox = true, message = 'Startup timed out: {"html":"or
   const failing = () => !calls.reloads || !recovers;
   const browser = {
     ready: async () => { if (failing()) throw new Error(message); },
+    waitFor: async () => { if (failing()) throw new Error('Timed out waiting for the error'); },
     sync: async () => failing() ? first : {engine: {workers: 1, loaded: true}, phase: 'Database ready'},
     api: async path => { assert.equal(path, '/refresh'); calls.reloads++; },
   };
-  return {calls, run: createReady({browser, firefox, build: () => 'candidate', stalls: calls.stalls, log: line => calls.logs.push(line)})};
+  const starts = createStarts({browser, firefox, build: () => 'candidate', stalls: calls.stalls, log: line => calls.logs.push(line)});
+  return {calls, run: starts.ready, stopped: starts.stopped};
 }
 
 test('a worker that never loads in Firefox is reloaded once, logged first and counted', async () => {
@@ -44,6 +46,17 @@ test('every other timeout fails without a reload, even if a reload would help', 
     const {calls, run} = start(first, options);
     await assert.rejects(run(), label);
     assert.deepEqual([calls.reloads, calls.stalls.length], [0, 0], label);
+  }
+});
+
+test('a start that should stop with an error follows the same rule', async () => {
+  const stall = start(stalledWorker);
+  await stall.stopped();
+  assert.deepEqual([stall.calls.reloads, stall.calls.stalls], [1, ['candidate']]);
+  for (const phase of ['Checking database compatibility', 'Database ready']) {
+    const {calls, stopped} = start({engine: {workers: 1, loaded: true}, phase});
+    await assert.rejects(stopped(), new RegExp(phase), 'the failure names the phase');
+    assert.equal(calls.reloads, 0);
   }
 });
 

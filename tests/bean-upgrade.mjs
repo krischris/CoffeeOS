@@ -2,14 +2,14 @@ import assert from 'node:assert/strict';
 import {startFixtureServer} from './fixture-server.mjs';
 import {fixtureBrowser} from './fixture-browser.mjs';
 import {durableState} from './startup-checks.mjs';
-import {createReady, unstableExitCode} from './engine-stall.mjs';
+import {createStarts, unstableExitCode} from './engine-stall.mjs';
 await import('./prepare-bean-upgrade.mjs');
 const browser = await fixtureBrowser();
 const host = await startFixtureServer('.cache/bean-upgrade', 'previous');
 const {faults} = host;
-const {api, sync, evaluate, waitFor} = browser;
+const {api, sync, evaluate} = browser;
 const stalls = [];
-const ready = createReady({browser, firefox:process.env.TEST_FIREFOX, build:() => faults.build, stalls});
+const {ready, stopped} = createStarts({browser, firefox:process.env.TEST_FIREFOX, build:() => faults.build, stalls});
 faults.traceEngine = true;
 const base = 'http://127.0.0.1:5175/CoffeeOS/';
 async function checkIsolationWorker() {
@@ -100,11 +100,7 @@ try {
     const failUpgrade = async (fault, failure) => {
       faults[fault] = failure;
       await api('/url', {url:base});
-      await waitFor(`document.querySelector('.startup-status[role="alert"]')`).catch(async error => {
-        const page = await evaluate(`return {mode:(await getDB())?.getStorageMode?.() ?? null,
-          status:document.querySelector('.startup-status')?.textContent ?? null,columns:await (await getDB())?.exportData?.('csv').then(files=>new TextDecoder().decode(files[0].data).split('\\n')[0],()=>null)};`).catch(String);
-        throw new Error(`${fault} ${failure} fault did not stop startup: ${JSON.stringify(page)}`, {cause:error});
-      });
+      await stopped().catch(error => { throw new Error(`${fault} ${failure} fault did not stop startup: ${error.message}`, {cause:error}); });
       assert.equal(await evaluate('return (await getDB()).getStorageMode();'), null);
       faults[fault] = '';
       faults.build = 'previous';
@@ -145,7 +141,7 @@ try {
     if (mode === 'opfs' && predatesEditTime) {
       faults.failCheckpoint = true;
       await api('/url', {url:base});
-      await waitFor(`document.querySelector('.startup-status[role="alert"]')`);
+      await stopped();
       assert.equal(await evaluate('return (await getDB()).getStorageMode();'), null);
       const wal = await evaluate(`const root=await navigator.storage.getDirectory();return (await (await root.getFileHandle('coffeos.db.wal')).getFile()).size;`);
       assert.ok(wal > 0, 'the interrupted upgrade left its ALTER in the WAL');
@@ -222,7 +218,7 @@ try {
     try {
       await api('/url', {url:'about:blank'});
       await api('/url', {url:base + '?failure=startup'});
-      await waitFor(`document.querySelector('.startup-status[role="alert"]')`);
+      await stopped();
       assert.match(await sync(`return document.querySelector('.startup-status[role="alert"]').textContent;`), /reload|storage/i);
       assert.equal(await evaluate(`return (await getDB()).getStorageMode();`), null);
       await sync('indexedDB.open=window.__nativeIndexedDBOpen;');

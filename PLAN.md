@@ -4305,3 +4305,35 @@ without changing how Stage 73 prepares, reuses and retries files.
 - Unverified: Safari (its automation cannot request a hard reload, so only the overlapping
   update step would run there), physical devices and the deployed host. The full suite
   was not run.
+
+## Stage 78: Let Agents Commit Finished Work and Record the December Reviews
+
+- [x] **Status:** Completed 2026-12-30.
+
+### Goal
+
+Let agents commit their own finished work without a separate request, and keep the
+three parallel reviews of 2026-12-30 and their fixes traceable.
+
+### Tasks
+
+1. [x] Add a Committing section for every role to `AGENTS.md`: own files only, staged by
+   path, no push unless the user asks, and no implied sign-off.
+2. [x] Archive REV-20261129-01 and add the REV-20261230-01, -02 and -03 reports under
+   `docs/reviews/`.
+3. [x] Replace `REVIEW.md` with the combined handoff and append the ledger events.
+
+### Acceptance Criteria (Stage 78 Gate)
+
+- Every role reads the commit rule before its own section in `AGENTS.md`.
+- All 19 findings keep their original IDs, with a status, fix commit or open decision.
+- The ledger claims no range coverage or sign-off for the snapshot audits.
+
+### Verification — 2026-12-30
+
+- `git diff --check`, the relative links in the changed review files and
+  `npm run test:inventory` passed. No application or test code changed in this stage.
+- `AGENTS_reviewer.md` and the test skill still contain their older no-commit wording;
+  `AGENTS.md` states that its rule replaces it.
+- REV-20261230-01-F4 remains open for a user decision. The fixes in Stages 73-77 still
+  need an independent recheck and Safari verification.

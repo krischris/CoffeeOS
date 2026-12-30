@@ -690,15 +690,19 @@ function editTime(now: string, ...previous: string[]): string {
   return `LEAST(GREATEST(CAST(${now} AS TIMESTAMP), ${previous.map(time => `${time} + INTERVAL 1 MICROSECOND`).join(', ')}), TIMESTAMP '9999-12-31 23:59:59.999999')`;
 }
 
-/** Save a user's edit and its edit time together. A save that changes nothing writes neither.
- * Each value is bound once: the engine traps on more than about 1 MB of parameters. */
-async function saveEdit(state: Database, table: typeof tables[number], id: string, input: Record<string, SQLValue | undefined>): Promise<void> {
-  const fields = Object.entries(input).filter((field): field is [string, SQLValue] => field[1] !== undefined);
+/** Save a user's edit and its edit time together. A save that changes nothing writes nothing.
+ * Leave out every field that still has its `existing` value, read in the same queued
+ * operation: the engine can bind a double one unit off in its last digit, which would change
+ * the number and count as an edit, and it traps on more than about 1 MB of parameters. */
+async function saveEdit(state: Database, table: typeof tables[number], existing: Bean | BrewSession, input: Record<string, SQLValue | undefined>): Promise<void> {
+  const saved = existing as unknown as Record<string, SQLValue>;
+  const fields = Object.entries(input).filter((field): field is [string, SQLValue] => field[1] !== undefined && field[1] !== saved[field[0]]);
+  if (!fields.length) return;
   const schema: Record<string, string> = ioSchema[table];
   await write(state, `UPDATE ${table} SET ${fields.map(([key]) => `"${key}" = edit."${key}"`).join(', ')}, updated_at = ${editTime('edit.now', `${table}.updated_at`)}
     FROM (SELECT CAST(? AS TIMESTAMP) AS now, ${fields.map(([key]) => `CAST(? AS ${schema[key]}) AS "${key}"`).join(', ')}) edit
     WHERE ${table}.id = ? AND (${fields.map(([key]) => `${table}."${key}" IS DISTINCT FROM edit."${key}"`).join(' OR ')})`,
-    [new Date().toISOString(), ...fields.map(([, value]) => value), id]);
+    [new Date().toISOString(), ...fields.map(([, value]) => value), existing.id]);
 }
 
 /** `archivedFirst` lists archived beans newest first by their full-precision archive
@@ -743,10 +747,8 @@ export async function updateBean(id: string, input: Pick<Bean, 'name' | 'roast_d
     // In this DuckDB build, UPDATE ... RETURNING id rewrites the parent row
     // and rejects beans referenced by sessions. Update non-key fields only,
     // then read the result while still holding the serialized database queue.
-    await saveEdit(state, 'beans', id, { name: input.name, roast_date: input.roast_date, freeze_date: input.freeze_date,
-      // An unchanged photo stays where it is, however large.
-      photo_jpeg: input.photo_jpeg === existing.photo_jpeg ? undefined : input.photo_jpeg,
-      photo_webp: input.photo_webp === existing.photo_webp ? undefined : input.photo_webp });
+    await saveEdit(state, 'beans', existing, { name: input.name, roast_date: input.roast_date, freeze_date: input.freeze_date,
+      photo_jpeg: input.photo_jpeg, photo_webp: input.photo_webp });
     const [bean] = await queryRows<Bean>(state.connection, `SELECT ${beanColumns} FROM beans WHERE id = ?`, [id]);
     return bean;
   });
@@ -759,7 +761,7 @@ export function setBeanArchived(id: string, archived: boolean, original?: Bean):
     if (original && (!existing || hasChanged(existing, original))) throw new EditConflictError();
     if (!existing) throw new Error('This bean no longer exists.');
     if (Boolean(existing.archived_at) === archived) return existing;
-    await saveEdit(state, 'beans', id, { archived_at: archived ? new Date().toISOString() : null });
+    await saveEdit(state, 'beans', existing, { archived_at: archived ? new Date().toISOString() : null });
     const [bean] = await queryRows<Bean>(state.connection, `SELECT ${beanColumns} FROM beans WHERE id = ?`, [id]);
     return bean;
   });
@@ -840,7 +842,7 @@ export function updateBrewSession(id: string, input: Omit<BrewSession, 'id' | 'b
     if (!existing) throw new Error('This brew session no longer exists.');
     // A session may keep its own archived bean, but never move to an archived one.
     if (input.bean_id !== existing.bean_id) await assertActiveBean(state, input.bean_id);
-    await saveEdit(state, 'brew_sessions', id, { bean_id: input.bean_id, brewed_at: input.brewed_at, dose_g: input.dose_g, water_g: input.water_g,
+    await saveEdit(state, 'brew_sessions', existing, { bean_id: input.bean_id, brewed_at: input.brewed_at, dose_g: input.dose_g, water_g: input.water_g,
       time_str: input.time_str, temp_c: input.temp_c, grind_um: input.grind_um, comment: input.comment, yield_g: input.yield_g,
       tds_pct: input.tds_pct, extraction_pct: input.extraction_pct });
     const [session] = await queryRows<BrewSession>(state.connection, `SELECT ${savedSessionColumns} FROM brew_sessions WHERE id = ?`, [id]);

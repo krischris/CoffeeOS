@@ -259,6 +259,20 @@ export async function checkEditTimes({evaluate}) {
     await db.updateBrewSession(saved.id,{...values,bean_id:added.id,brewed_at:saved.brewed_at},saved);
     await db.updateBrewSession(saved.id,{...values,bean_id:added.id});
     same([await time('beans',added.id),await time('sessions',brewed.id)],[beanTimes[0],sessionTimes[0]],'an unchanged save keeps the edit time');
+    // REV-20261230-05-F1: the engine can bind such numbers one unit off, so they are never sent back.
+    const digits=[466.10546112060547,18.123456789012345,0.1+0.2,1.4300000000000002,19.999999999999996];let seed=7;
+    while(digits.length<120)digits.push((seed=seed*1103515245%2147483648+12345)/2147483648*500);
+    await load([],digits.map((value,i)=>({...session('digits-'+i,added.id,'Imported',i%2?T1:null),extraction_pct:value,tds_pct:value})));
+    const imported=(await rows()).sessions,numbers=async()=>Object.fromEntries((await db.getBrewSessions()).map(item=>[item.id,item]));
+    const values2=item=>{const {id,brewed_at,bean_name,...rest}=item;return rest;},opened=await numbers(),revision=(await db.captureDriveSnapshot()).revision;
+    for(let i=0;i<digits.length;i++)await db.updateBrewSession('digits-'+i,values2(opened['digits-'+i]),opened['digits-'+i]);
+    same((await rows()).sessions,imported,'saving unchanged sessions keeps every digit and edit time');
+    check((await db.captureDriveSnapshot()).revision===revision,'saving unchanged sessions writes nothing');
+    for(let i=0;i<digits.length;i++)await db.updateBrewSession('digits-'+i,{...values2(opened['digits-'+i]),comment:'Only this'},opened['digits-'+i]);
+    const commented=await numbers();
+    for(const [i,value] of digits.entries()){const item=commented['digits-'+i];check(item.extraction_pct===value&&item.tds_pct===value&&item.comment==='Only this','another edit keeps the exact number '+value);}
+    check((await time('sessions','digits-0'))>'2026-','that edit is stamped');
+    for(let i=0;i<digits.length;i++)await db.deleteBrewSession('digits-'+i);
     // The clock went back to 1970, yet each edit is later than the one before.
     const RealDate=Date;
     globalThis.Date=class extends RealDate{constructor(...args){super(...(args.length?args:[0]));}static now(){return 0;}};

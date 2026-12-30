@@ -50,7 +50,7 @@ export async function checkDriveRestore({ evaluate, api, ready }) {
     // A forced CHECKPOINT failure intentionally does not promise reload durability.
     // Export the committed collection, then allow a normal successful write to flush.
     check(!!(await b.prepareBackup((await b.saveBackup()).data)), 'committed state remains exportable');
-    const current=await db.addBean({name:'Flush'});await db.deleteBean(current.id);
+    const current=(await db.getBeans())[0];await db.updateBean(current.id,current);
     check(await state()===originalState,'healthy flush preserves committed values');
     return {originalState, recoveryKey:copies[0].key, mode:db.getStorageMode()};
   `);

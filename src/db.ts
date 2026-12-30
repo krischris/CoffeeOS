@@ -690,14 +690,19 @@ function editTime(now: string, ...previous: string[]): string {
   return `LEAST(GREATEST(CAST(${now} AS TIMESTAMP), ${previous.map(time => `${time} + INTERVAL 1 MICROSECOND`).join(', ')}), TIMESTAMP '9999-12-31 23:59:59.999999')`;
 }
 
-/** Save a user's edit and its edit time together. A save that changes nothing writes nothing.
+/** Save a user's edit and its edit time together. A save that changes nothing touches no record.
  * Leave out every field that still has its `existing` value, read in the same queued
  * operation: the engine can bind a double one unit off in its last digit, which would change
  * the number and count as an edit, and it traps on more than about 1 MB of parameters. */
 async function saveEdit(state: Database, table: typeof tables[number], existing: Bean | BrewSession, input: Record<string, SQLValue | undefined>): Promise<void> {
   const saved = existing as unknown as Record<string, SQLValue>;
   const fields = Object.entries(input).filter((field): field is [string, SQLValue] => field[1] !== undefined && field[1] !== saved[field[0]]);
-  if (!fields.length) return;
+  if (!fields.length) {
+    // Still confirm durability: an earlier change may be committed but not yet stored, and
+    // the user is about to read "Saved".
+    await write(state, 'SELECT 1', []);
+    return;
+  }
   const schema: Record<string, string> = ioSchema[table];
   await write(state, `UPDATE ${table} SET ${fields.map(([key]) => `"${key}" = edit."${key}"`).join(', ')}, updated_at = ${editTime('edit.now', `${table}.updated_at`)}
     FROM (SELECT CAST(? AS TIMESTAMP) AS now, ${fields.map(([key]) => `CAST(? AS ${schema[key]}) AS "${key}"`).join(', ')}) edit

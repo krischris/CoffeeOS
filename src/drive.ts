@@ -17,6 +17,19 @@ const fields = 'id,createdTime,size,sha256Checksum,appProperties';
 const marker = (kind: string) => `appProperties has { key='coffeeosKind' and value='${kind}' }`;
 const escapeQuery = (s: string) => s.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 
+/** Limits silence instead of total time, for bodies too large for a fixed deadline. */
+class StallTimeout {
+  private controller = new AbortController();
+  private timer?: ReturnType<typeof setTimeout>;
+  start(): AbortSignal { this.controller = new AbortController(); this.progress(); return this.controller.signal; }
+  progress(): void {
+    const { controller } = this;
+    this.stop();
+    this.timer = setTimeout(() => controller.abort(new DOMException('Drive stopped sending data.', 'TimeoutError')), 60_000);
+  }
+  stop(): void { clearTimeout(this.timer); }
+}
+
 /** All requests are bounded and cancellation-aware; the view owns credential caching. */
 export class DriveClient {
   constructor(private account: DriveAccount, private signal: AbortSignal, private transport: typeof fetch = fetch,
@@ -39,7 +52,7 @@ export class DriveClient {
       if (this.signal.aborted) abort();
     });
   }
-  private async request(path: string, init: RequestInit = {}, resumable = false): Promise<Response> {
+  private async request(path: string, init: RequestInit = {}, resumable = false, stall?: StallTimeout): Promise<Response> {
     const url = new URL(path, 'https://www.googleapis.com/');
     if (url.origin !== 'https://www.googleapis.com' || !url.pathname.startsWith(resumable ? '/upload/drive/v3/files' : '/')) {
       throw new DriveError('Drive returned an unsupported upload destination.');
@@ -61,7 +74,7 @@ export class DriveClient {
         // transport as a client method fails before network access in Chrome.
         response = await this.transport.call(globalThis, url.href, {
           ...init, headers: { ...init.headers, Authorization: `Bearer ${this.account.token}` },
-          signal: AbortSignal.any([this.signal, AbortSignal.timeout(60_000)]), redirect: 'error', credentials: 'omit',
+          signal: AbortSignal.any([this.signal, stall?.start() ?? AbortSignal.timeout(60_000)]), redirect: 'error', credentials: 'omit',
         });
       } catch (error) {
         if (retryable && attempt < 3 && !this.signal.aborted) { await this.pause(attempt); continue; }
@@ -164,6 +177,7 @@ export class DriveClient {
         body: JSON.stringify(metadata) });
       const location = start.headers.get('Location');
       if (!location) throw new DriveError('Drive did not return an upload session.');
+      // Consecutive attempts without confirmed progress, not losses over the whole upload.
       let offset = 0, failures = 0;
       while (true) {
         this.signal.throwIfAborted();
@@ -175,8 +189,8 @@ export class DriveClient {
             headers: { 'Content-Type': 'application/zip', 'Content-Range': `bytes ${offset}-${end - 1}/${data.length}` },
             body: new Blob([new Uint8Array(data.subarray(offset, end))]) }, true);
         } catch (error) {
-          if (this.signal.aborted || (error instanceof DriveError && !(error instanceof DriveTransientError)) || failures++ >= 3) throw error;
-          await this.pause(failures - 1);
+          if (this.signal.aborted || (error instanceof DriveError && !(error instanceof DriveTransientError)) || failures >= 3) throw error;
+          await this.pause(failures);
           // Probe the same session before resending any bytes, including a lost final response.
           response = await this.request(location, { method: 'PUT', headers: { 'Content-Range': `bytes */${data.length}` } }, true);
         }
@@ -192,7 +206,8 @@ export class DriveClient {
         if (range && !match) throw new DriveError('Drive returned an invalid upload range.');
         const next = match ? Number(match[1]) + 1 : 0;
         if (!Number.isSafeInteger(next) || next < offset || next >= data.length) throw new DriveError('Drive returned an invalid upload range.');
-        if (next === offset && failures++ >= 3) throw new DriveError('Upload stalled.');
+        if (next > offset) failures = 0;
+        else if (failures++ >= 3) throw new DriveError('Upload stalled.');
         offset = next;
       }
     } catch (error) {
@@ -267,7 +282,21 @@ export class DriveClient {
     if (expectedSize > backupLimits.archive) throw new DriveError('This backup exceeds the supported archive size.');
     let bytes: Uint8Array;
     try { bytes = new Uint8Array(expectedSize); } catch { throw new DriveError('This device cannot hold that backup in memory. Choose a smaller snapshot or use another device.'); }
-    const response = await this.request(`drive/v3/files/${encodeURIComponent(file.id)}?alt=media`);
+    const stall = new StallTimeout();
+    let size = 0;
+    try { size = await this.readMedia(file, bytes, stall); }
+    catch (error) {
+      if (this.signal.aborted || error instanceof DriveError) throw error;
+      driveFailure('Download selected backup', error);
+      throw new DriveTransientError('Download selected backup stopped before it finished. Check your connection, then retry. Your local collection is kept.');
+    } finally { stall.stop(); }
+    if (size !== expectedSize) throw new DriveError('Drive backup size does not match its metadata.');
+    this.verify(file, file.appProperties?.backupId ?? '', await sha256(bytes), size);
+    return bytes;
+  }
+  private async readMedia(file: RemoteFile, bytes: Uint8Array, stall: StallTimeout): Promise<number> {
+    const expectedSize = bytes.length;
+    const response = await this.request(`drive/v3/files/${encodeURIComponent(file.id)}?alt=media`, {}, false, stall);
     const length = response.headers.get('Content-Length');
     if (length && Number(length) !== expectedSize) {
       await response.body?.cancel();
@@ -281,15 +310,14 @@ export class DriveClient {
         this.signal.throwIfAborted();
         const { done, value } = await reader.read();
         if (done) break;
+        stall.progress();
         size += value.length;
         if (size > expectedSize) throw new DriveError('Drive backup size does not match its metadata. Recovery stopped; keep the original file.');
         bytes.set(value, size - value.length);
         this.progress(`Downloading ${size} of ${expectedSize} bytes…`);
       }
     } finally { await reader.cancel().catch(() => undefined); reader.releaseLock(); }
-    if (size !== expectedSize) throw new DriveError('Drive backup size does not match its metadata.');
-    this.verify(file, file.appProperties?.backupId ?? '', await sha256(bytes), size);
-    return bytes;
+    return size;
   }
 }
 

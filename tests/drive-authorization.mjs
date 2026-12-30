@@ -138,6 +138,13 @@ try {
   assert.equal(await evaluate(`return localStorage.getItem(cache.driveAuthorizationKey);`),null,'wrong-account renewal never cached');
   await sync(`window.__authSub='test';document.querySelector('.drive-connect').click();`); await wait(idle);
   assert.equal(await evaluate(`return cache.readDriveAuthorization(clientId).account.sub;`),'test');
+  assert.equal(await sync(`return document.querySelector('.drive-error').hidden;`),true,'a successful reconnect clears the earlier reconnect error');
+  await sync(`window.__rejectDrive=1;document.querySelector('.drive-refresh').click();`);
+  await wait(`document.querySelector('.drive-connect').textContent.includes('Reconnect')`);
+  await sync(`window.__authSub='wrong';document.querySelector('.drive-connect').click();`);
+  await wait(`!document.querySelector('.drive-error').hidden`);
+  await sync(`document.querySelector('.drive-cancel').click();window.__authSub='test';`);
+  assert.equal(await sync(`return document.querySelector('.drive-error').hidden;`),true,'cancelling clears the reconnect error');
   console.log('PASS transient verification failure retains cache and retries; Drive 401 purges token, rejects wrong-account reconnect and resumes with original account');
 
   await reload(); await mock();

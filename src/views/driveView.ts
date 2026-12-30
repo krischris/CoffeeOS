@@ -51,7 +51,7 @@ export function createDriveView(container: HTMLElement, onImported: () => Promis
   let account: DriveAccount | null = null;
   let verified = false, storageUnavailable = false;
   let operation: AbortController | null = null;
-  let generation = 0, committing = false, switching = false, enabled = true;
+  let generation = 0, committing = false, switching = false, enabled = true, connectionChanged = false;
   let history: RemoteFile[] = [], prepared: PreparedBackup | null = null, pinned: RemoteFile | null = null;
   let renew: ((account: DriveAccount) => void) | null = null;
   function remember(): void {
@@ -150,7 +150,7 @@ export function createDriveView(container: HTMLElement, onImported: () => Promis
       error.hidden = false;
       if (failure instanceof CommittedWriteError) { clearPreview(); await onImported().catch(() => undefined); }
     } finally {
-      if (current === generation) { renew = null; operation = null; committing = false; render(); }
+      if (current === generation) { renew = null; operation = null; committing = false; render(); if (connectionChanged) applyConnectionChange(status.textContent ?? ''); }
     }
   }
   async function synchronize(client: DriveClient, signal: AbortSignal): Promise<void> {
@@ -169,7 +169,7 @@ export function createDriveView(container: HTMLElement, onImported: () => Promis
   connect.addEventListener('click', () => {
     if (renew && operation) {
       const resolve = renew, controller = operation, expected = account?.sub;
-      renew = null; render();
+      renew = null; error.hidden = true; render();
       void authorizeDrive(googleDriveClientId, controller.signal).then(next => {
         if (controller !== operation || controller.signal.aborted) return;
         if (next.sub !== expected) {
@@ -211,12 +211,16 @@ export function createDriveView(container: HTMLElement, onImported: () => Promis
   });
   find('.drive-dismiss').addEventListener('click', () => { clearPreview(); status.textContent = 'Restore cancelled. Your collection is unchanged.'; });
   function clear(): void {
-    generation++; operation?.abort(); operation = null; renew = null; account = null; verified = false; storageUnavailable = false; history = []; clearPreview(); showHistory();
+    generation++; operation?.abort(); operation = null; renew = null; account = null; verified = false; storageUnavailable = false; connectionChanged = false; history = []; clearPreview(); showHistory();
     render();
+  }
+  function applyConnectionChange(outcome = ''): void {
+    clear(); switching = readDriveSwitchPending();
+    status.textContent = `${outcome} The Drive connection changed in another window. Reconnect to continue.`.trim();
   }
   cancel.addEventListener('click', () => {
     if (committing) return;
-    generation++; operation?.abort(); operation = null; renew = null; clearPreview(); render();
+    generation++; operation?.abort(); operation = null; renew = null; error.hidden = true; clearPreview(); render();
     status.textContent = 'Transfer cancelled. A file already accepted by Drive may still finish; refresh history before another upload.';
   });
   disconnect.addEventListener('click', () => {
@@ -240,8 +244,9 @@ export function createDriveView(container: HTMLElement, onImported: () => Promis
   window.addEventListener('pageshow', shown);
   const changed = (event: StorageEvent) => {
     if ((event.key === driveAuthorizationKey || event.key === driveSwitchKey || event.key === null) && event.storageArea === localStorage) {
-      if (committing) { verified = false; return; }
-      clear(); switching = readDriveSwitchPending(); status.textContent = 'The Drive connection changed in another window. Reconnect to continue.';
+      // Never interrupt a local write; drop the changed connection once it reports its outcome.
+      if (committing) connectionChanged = true;
+      else applyConnectionChange();
     }
   };
   window.addEventListener('storage', changed);

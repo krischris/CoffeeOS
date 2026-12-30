@@ -4091,3 +4091,48 @@ It has no ready marker, cannot activate, and is removed when a later build activ
 - Unverified: physical iPhone/iPad, Home Screen, actual slow or full devices, Safari
   timing and the deployed host. The MVP selection is covered in Node only. A first
   install that fails outright still opens on IndexedDB and stays there, as before.
+
+## Stage 76: Reliable Drive Transfers and Connection State
+
+- [x] **Status:** Complete locally 2026-12-30; focused Node and headless Firefox checks
+  passed. Independent recheck, Safari, physical devices and live Google remain.
+
+### Goal
+
+Fix the confirmed Drive findings of review REV-20261230-02: F1, F5, F6 and F7.
+F2, F3 and F4 concern the offline worker and are not part of this stage.
+
+### Tasks
+
+1. [x] F1: limit a Drive download by 60 seconds without data, not by total time, and
+   name the failed step when a download stops early. Other requests keep their limit.
+2. [x] F5: count upload retries per chunk without confirmed progress, not per upload.
+3. [x] F6: clear an earlier reconnect error on the next Reconnect or on Cancel.
+4. [x] F7: when another window changes the connection during a local restore, finish and
+   report the restore, then drop the connection here without saving it again.
+5. [x] Add maintained regressions and update the Drive guide.
+
+### Acceptance Criteria (Stage 76 Gate)
+
+- A download delivering data for five minutes returns exact bytes. One minute of silence
+  stops it with a retryable message; cancelling still works.
+- Separate losses across one upload finish with one upload session. A chunk that never
+  progresses stops after three retries without starting a second archive.
+- A successful reconnect or a cancelled transfer shows no earlier reconnect error.
+- A disconnect in another window during a restore keeps the restored records and their
+  result or warning, shows "Not connected" and leaves no saved credential.
+- Storage names, schemas, backup formats, Drive metadata, scopes and dependencies are
+  unchanged.
+
+### Verification — 2026-12-30 (implementer self-check)
+
+- Before the fixes, four of the five checks in `tests/drive-transfer.test.mjs` failed
+  (the cancellation control passed), and `drive-firefox` and `authorization-firefox`
+  failed at the new F7 and F6 assertions.
+- After them, `node-tests`, `drive-helper`, `drive-firefox`, `authorization-firefox` and
+  `diagnostics-firefox` passed on headless Firefox/OPFS with Google mocked, in this
+  branch's `.cache/test-runs/2026-12-30T11-54-04.300Z-78810`. `npm run build`,
+  `test:inventory` and `test:harness` (11/11) passed.
+- No populated upgrade was run: storage, startup, formats and the worker are unchanged.
+- Unverified: Safari/IndexedDB, physical devices, a real slow network and live Google,
+  including an upload over 1 MiB. The full suite was not run.

@@ -85,9 +85,36 @@ export async function checkDriveRecoveryView({evaluate}) {
       check(posts===0,'no spurious retry/upload');
       results.push(action+'/'+target);
     }
+    // Another window disconnects while this one applies a recovery. The write must
+    // finish and be reported; the removed connection must not stay or be saved again.
+    for(const target of ['commit','flush-failure']) {
+      const authorization='coffeeos-drive-authorization:'+new URL('.',location.href).pathname;
+      await b.replaceBackup(await b.prepareBackup(empty.data));
+      currentCase='other window/'+target;phase='commit';reached=false;release=null;refreshes=0;
+      Duck.prototype.query=function(sql){
+        if(applying()&&phase==='commit'&&sql==='COMMIT'){phase='released';return pause().then(()=>query.call(this,sql));}
+        if(applying()&&target==='flush-failure'&&sql==='CHECKPOINT')return Promise.reject(Error('Injected recovery flush failure'));
+        return query.call(this,sql);
+      };
+      if(host.querySelector('.drive-connect').disabled)host.querySelector('.drive-sync').click();else host.querySelector('.drive-connect').click();
+      await wait(()=>reached);
+      check(localStorage.getItem(authorization)!==null,currentCase+' starts with a saved connection');
+      localStorage.removeItem(authorization);
+      window.dispatchEvent(new StorageEvent('storage',{key:authorization,storageArea:localStorage,newValue:null}));
+      check(host.getAttribute('aria-busy')==='true',currentCase+' never interrupts the local write');
+      release();await wait(()=>host.getAttribute('aria-busy')==='false');
+      Duck.prototype.query=query;
+      check(await db.hashBackupContents((await db.captureDriveSnapshot()).snapshot.data)===expected&&refreshes===1,currentCase+' keeps recovered records');
+      if(target==='commit')check(host.querySelector('.drive-status').textContent.includes('Recovered'),currentCase+' reports the committed result');
+      else check(!host.querySelector('.drive-error').hidden,currentCase+' keeps the committed warning');
+      check(host.querySelector('.drive-status').textContent.includes('another window'),currentCase+' explains the disconnect');
+      check(host.querySelector('.drive-account').textContent==='Not connected'&&host.querySelector('.drive-sync').disabled,currentCase+' drops the removed connection');
+      check(localStorage.getItem(authorization)===null,currentCase+' never saves it again');
+      results.push(currentCase);
+    }
     await b.replaceBackup(await b.prepareBackup(initial.data));
   } finally {Duck.prototype.query=query;window.fetch=nativeFetch;window.open=nativeOpen;host.querySelector('.drive-disconnect')?.click();host.remove();}
   return {mode:db.getStorageMode(),cases:results};
  `);
- console.log('PASS actual Drive recovery Cancel/Disconnect at download, snapshot capture, COMMIT, after COMMIT and durability failures',result);
+ console.log('PASS actual Drive recovery Cancel/Disconnect at download, snapshot capture, COMMIT, after COMMIT, durability failures and a disconnect in another window',result);
 }

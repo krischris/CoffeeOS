@@ -90,7 +90,9 @@ with 1 MiB chunks and app properties `coffeeosKind=snapshot-v1`, `backupId`,
 `coffeeosKind=backups-folder-v1`. Success
 requires server size and SHA-256 verification. Interrupted chunks query the same
 session's confirmed offset before resending. Transient reads/status probes retry
-up to three times with bounded backoff. An uncertain upload is reconciled using
+up to three times with bounded backoff. An upload chunk also gets three retries;
+confirmed progress resets that count. A download stops after 60 seconds without
+data, however long the whole transfer takes. An uncertain upload is reconciled using
 the same backup ID; no blind second upload is started. Expired sessions stop with
 an unconfirmed result: inspect history and keep a local backup before a new sync.
 
@@ -168,7 +170,8 @@ Expired credentials are removed by a timer while the app runs, or on the next
 open if it was closed/suspended. When storage is blocked/full, the connection
 works in memory and the UI explains that reopening will require reconnecting.
 Disconnect and Switch account remove the saved connection. Connection changes
-in another window cancel this window's pending work. Switching still requires
+in another window cancel this window's pending work. A local restore that is
+already being applied finishes first; the window then disconnects. Switching still requires
 explicitly enabling backup, even if the page is reloaded before confirmation.
 
 ## Restore and switch accounts

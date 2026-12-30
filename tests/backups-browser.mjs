@@ -38,12 +38,18 @@ try {
    console.log('PASS Python zipfile DEFLATE repack imported');
  }
  if(existsSync(output+'/invalid')) {
-   for(const name of readdirSync(output+'/invalid')) {
-     const bytes=Array.from(readFileSync(output+'/invalid/'+name));
-     const outcome=await evaluate(`const db=await getDB(),b=await getBackups();const before=JSON.stringify({beans:await db.getBeans(),sessions:await db.getBrewSessions()});let error;try{await b.prepareBackup(new Uint8Array(${JSON.stringify(bytes)}));}catch(failure){error=String(failure);}return {error,unchanged:before===JSON.stringify({beans:await db.getBeans(),sessions:await db.getBrewSessions()})};`);
-     assert.ok(outcome.error,name);assert.equal(outcome.unchanged,true,name);
+   // REV-20261230-06-F4: every archive is valid up to its tables, so only its one defect can
+   // reject it, for the named reason. The control has no defect and is accepted.
+   const reasons=JSON.parse(readFileSync(output+'/invalid/reasons.json','utf8'));
+   assert.deepEqual(readdirSync(output+'/invalid').sort(),[...Object.keys(reasons).map(label=>label+'.coffeeos'),'reasons.json'].sort());
+   for(const [label,reason] of Object.entries(reasons)) {
+     const bytes=Array.from(readFileSync(output+'/invalid/'+label+'.coffeeos'));
+     const outcome=await evaluate(`const db=await getDB(),b=await getBackups();const read=async()=>db.hashBackupContents((await db.captureDriveSnapshot()).snapshot.data);const before=await read(),data=new Uint8Array(${JSON.stringify(bytes)});
+       await b.unpackBackup(data);let error=null;try{await b.prepareBackup(data);}catch(failure){error=failure.message;}return {error,unchanged:before===await read()};`);
+     if(reason===null)assert.equal(outcome.error,null,label);else assert.ok(outcome.error?.includes(reason),`${label}: ${outcome.error}`);
+     assert.equal(outcome.unchanged,true,label);
    }
-   console.log('PASS independent PyArrow invalid-value/schema archives rejected before mutation');
+   console.log('PASS independent PyArrow invalid-value/schema archives rejected for their own reason before mutation',Object.keys(reasons).length-1);
  }
  console.log('Browser storage:',await evaluate('return (await getDB()).getStorageMode();'));
  const result = process.env.TEST_MEMORY_ONLY ? {measurements:await checkBackupStress(evaluate)} : await checkBackups({sync,evaluate,waitFor,reload:async()=>{await api('/refresh',{});await waitFor(`document.querySelector('#app')?.getAttribute('aria-busy') === 'false'`);}});

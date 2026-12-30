@@ -48,7 +48,8 @@ assert photo.startswith('data:image/webp;base64,')
 if manifest['format_version'] >= 5:
     # Schema 3 appends archived_at; the example archives only its bean without sessions.
     assert manifest['data_schema_version'] == manifest['format_version'] - 2 and manifest['photo_encoding'] == 'jpeg-webp-v1'
-    columns = {t['name']: t['columns'] for t in manifest['tables']}
+    # Copy the lists: the archives generated below reuse this manifest.
+    columns = {t['name']: list(t['columns']) for t in manifest['tables']}
     if manifest['format_version'] == 6:
         # Schema 4 appends updated_at to both tables. Imported records have no known edit time.
         for table in tables:
@@ -96,11 +97,17 @@ if roundtrip_path.exists():
     print('PASS independent exact restored archive comparison for every field, microsecond timestamp and binary64 bit pattern')
 
 
-# Valid ZIP/checksums around invalid Parquet values exercise staging, not ZIP rejection.
+# Valid ZIP, manifest and checksums around one Parquet defect each exercise staging. The
+# browser first unpacks every archive, then expects the message named here. "control" goes
+# through the same rewriting without a defect and must be accepted.
 from copy import deepcopy
 invalid_dir = output / 'invalid'
 invalid_dir.mkdir(parents=True, exist_ok=True)
-def invalid_archive(label, table_name, mutate):
+VALUES = '{table} file contains invalid values or duplicate IDs'
+SCHEMA = '{table} Parquet schema does not match'
+reasons = {}
+def invalid_archive(label, table_name, mutate, reason):
+    reasons[label] = reason and reason.format(table=table_name)
     files = dict(entries)
     table = pq.read_table(BytesIO(files[table_name + '.parquet']))
     table = mutate(table)
@@ -119,23 +126,26 @@ def replace_first(table, name, value):
     values = table[name].to_pylist()
     values[0] = value
     return table.set_column(table.schema.get_field_index(name), table.schema.field(name), pa.array(values, type=table.schema.field(name).type))
-invalid_archive('null-id', 'beans', lambda t: replace_first(t, 'id', None))
-invalid_archive('blank-id', 'beans', lambda t: replace_first(t, 'id', '  '))
-invalid_archive('blank-name', 'beans', lambda t: replace_first(t, 'name', '\t '))
-invalid_archive('duplicate-id', 'beans', lambda t: pa.concat_tables([t, t.slice(0, 1)]))
-invalid_archive('null-time', 'brew_sessions', lambda t: replace_first(t, 'brewed_at', None))
-invalid_archive('nan', 'brew_sessions', lambda t: replace_first(t, 'dose_g', float('nan')))
-invalid_archive('infinity', 'brew_sessions', lambda t: replace_first(t, 'water_g', float('inf')))
-invalid_archive('bad-photo', 'beans', lambda t: replace_first(t, 'photo_jpeg', 'data:image/jpeg;base64,/9j/aaaa'))
-invalid_archive('bad-webp', 'beans', lambda t: replace_first(t, 'photo_webp', 'data:image/webp;base64,AAAA'))
-invalid_archive('wrong-actual-type', 'brew_sessions', lambda t: t.set_column(t.schema.get_field_index('dose_g'), 'dose_g', t['dose_g'].cast(pa.float32())))
-invalid_archive('year-10000', 'brew_sessions', lambda t: t.set_column(t.schema.get_field_index('brewed_at'), 'brewed_at', pa.array([253402300800000000] + [0] * (t.num_rows - 1), type=pa.timestamp('us'))))
+invalid_archive('control', 'beans', lambda t: t, None)
+invalid_archive('orphan', 'brew_sessions', lambda t: replace_first(t, 'bean_id', 'missing'), 'sessions refer to missing beans')
+invalid_archive('null-id', 'beans', lambda t: replace_first(t, 'id', None), VALUES)
+invalid_archive('blank-id', 'beans', lambda t: replace_first(t, 'id', '  '), VALUES)
+invalid_archive('blank-name', 'beans', lambda t: replace_first(t, 'name', '\t '), 'cannot contain only whitespace')
+invalid_archive('duplicate-id', 'beans', lambda t: pa.concat_tables([t, t.slice(0, 1)]), VALUES)
+invalid_archive('null-time', 'brew_sessions', lambda t: replace_first(t, 'brewed_at', None), VALUES)
+invalid_archive('nan', 'brew_sessions', lambda t: replace_first(t, 'dose_g', float('nan')), VALUES)
+invalid_archive('infinity', 'brew_sessions', lambda t: replace_first(t, 'water_g', float('inf')), VALUES)
+invalid_archive('bad-photo', 'beans', lambda t: replace_first(t, 'photo_jpeg', 'data:image/jpeg;base64,/9j/aaaa'), 'invalid JPEG photo')
+invalid_archive('bad-webp', 'beans', lambda t: replace_first(t, 'photo_webp', 'data:image/webp;base64,AAAA'), 'invalid WebP photo')
+invalid_archive('wrong-actual-type', 'brew_sessions', lambda t: t.set_column(t.schema.get_field_index('dose_g'), 'dose_g', t['dose_g'].cast(pa.float32())), SCHEMA)
+invalid_archive('year-10000', 'brew_sessions', lambda t: t.set_column(t.schema.get_field_index('brewed_at'), 'brewed_at', pa.array([253402300800000000] + [0] * (t.num_rows - 1), type=pa.timestamp('us'))), VALUES)
 if manifest['format_version'] >= 5:
-    invalid_archive('archived-year-10000', 'beans', lambda t: t.set_column(t.schema.get_field_index('archived_at'), 'archived_at', pa.array([253402300800000000] + [None] * (t.num_rows - 1), type=pa.timestamp('us'))))
+    invalid_archive('archived-year-10000', 'beans', lambda t: t.set_column(t.schema.get_field_index('archived_at'), 'archived_at', pa.array([253402300800000000] + [None] * (t.num_rows - 1), type=pa.timestamp('us'))), VALUES)
 if manifest['format_version'] == 6:
     for name in tables:
-        invalid_archive('edited-year-10000-' + name, name, lambda t: t.set_column(t.schema.get_field_index('updated_at'), 'updated_at', pa.array([253402300800000000] + [None] * (t.num_rows - 1), type=pa.timestamp('us'))))
+        invalid_archive('edited-year-10000-' + name, name, lambda t: t.set_column(t.schema.get_field_index('updated_at'), 'updated_at', pa.array([253402300800000000] + [None] * (t.num_rows - 1), type=pa.timestamp('us'))), VALUES)
         # Both tables belong to one schema: dropping the column from one is not format 5.
-        invalid_archive('mixed-schema-' + name, name, lambda t: t.drop_columns(['updated_at']))
+        invalid_archive('mixed-schema-' + name, name, lambda t: t.drop_columns(['updated_at']), 'different backup versions')
+(invalid_dir / 'reasons.json').write_text(json.dumps(reasons))
 print('Generated independently written invalid Parquet archives for browser staging checks')
 

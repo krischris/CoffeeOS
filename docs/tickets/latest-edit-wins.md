@@ -62,7 +62,8 @@ exception for photos below.
 - Set it when the user adds or edits a record, or archives or unarchives a bean. Automatic
   work such as photo conversion does not set it. A save that changes nothing does not either.
 - A new edit time is always later than the record's previous one, even if the device clock
-  went backwards or an imported time lies in the future.
+  went backwards or an imported time lies in the future. Known limit, accepted 2026-12-30:
+  edit times stop at the end of year 9999, the last time a backup accepts.
 
 ## Compatibility
 
@@ -74,7 +75,9 @@ exception for photos below.
 - Formats 1-5 and old CSV/Parquet files stay readable; their edit times are unknown. New
   backups use a new format and data schema version. Exports carry the edit time.
 - Upgrading alone must not cause a new Drive backup. Follow the existing rule that all-null
-  optional columns do not change the content fingerprint.
+  optional columns do not change the content fingerprint. Exception, accepted 2026-12-30:
+  converting old JPEG photos to WebP already changed the fingerprint before this ticket, so
+  one new Drive backup after that conversion is fine.
 - Drive restore uses the same rule and counts as a local import.
 - A recovery copy is still kept before a backup or Drive merge overwrites anything.
 
@@ -101,7 +104,8 @@ exception for photos below.
    `tests/suites.mjs`, upgrade on both backends with exact records and survive a reload.
    Their old backups still import.
 5. An upgrade that fails or is interrupted keeps the data and succeeds on the next start.
-6. Upgrading alone leaves the Drive fingerprint unchanged.
+6. Upgrading alone leaves the Drive fingerprint unchanged, except for the JPEG conversion
+   described under Compatibility.
 7. Replace and empty-collection recovery restore the backup exactly.
 8. Regressions are in the maintained harness. `PLAN.md` has a Stage 80.
 9. Both choices give the described result for beans, sessions and photos, and each preview

@@ -2,7 +2,7 @@ import { appliedCounts } from '../db';
 import type { AppliedCounts, ImportResult, MergeChoice, MergeCounts, SkippedPhotos } from '../db';
 
 const options: [MergeChoice, string, string][] = [
-  ['latest', 'Keep latest changes', 'The version edited last is kept. If the backup’s edit time is unknown, this device’s version stays.'],
+  ['latest', 'Keep latest changes', 'The version edited last is kept. If the backup’s edit time is unknown, this device’s version stays. If neither is known, a bean without a photo takes the backup’s photo.'],
   ['backup', 'Override with backup', 'The backup always wins, even if it is older. Newer changes and photos on this device can be lost.'],
 ];
 let groups = 0;

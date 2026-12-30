@@ -68,16 +68,19 @@ are not password-protected or encrypted by CoffeeOS.
 See **About & privacy** in the app for the full privacy policy.
 
 Bean photos are prepared on the device as WebP at or below 100 kB. On the first
-upgrade, existing readable JPEG photos convert automatically after CoffeeOS saves
-a downloadable recovery under IO. Later launches keep the converted bytes.
+upgrade, existing readable JPEG photos convert automatically after CoffeeOS keeps
+an internal recovery copy. The app has no button to open such copies, so keep your own
+backups. The next Drive sync after this conversion uploads one new backup. Later launches keep the converted bytes.
 Historical damaged photo bytes remain preserved with an IO notice, and old
 JPEG backups remain importable. New backups record which beans are archived; keep
-your original backups when updating. Importing an older backup never un-archives your
-beans; replacing your collection with one restores it exactly as it was saved.
+your original backups when updating. A backup from before archiving leaves your archived
+beans archived when you import it. A newer one also records which beans were active, so
+overriding with it can un-archive a bean. Replacing your collection with a backup restores
+it exactly as it was saved.
 
 CoffeeOS remembers when you last edited each bean and brew session, so an import can
 keep the latest version. It cannot know this for records from before this feature or in
 older backups: if only one version has a known edit time, that one is kept, and if
 neither has, your device's version stays. A bean without a photo then still takes the
-backup's photo. New backups include edit times and need a CoffeeOS version that supports
+backup's photo, if it can be shown. New backups include edit times and need a CoffeeOS version that supports
 backup format 6.

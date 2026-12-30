@@ -140,7 +140,7 @@ export function createIOView(container: HTMLElement, onImported: () => Promise<v
       const note = document.createElement('p'); note.textContent = manifest.format_version === 6 ? 'This backup includes edit times, archived beans and WebP photos. Restore with a current CoffeeOS version. Any declared legacy fields and photo bytes are preserved exactly.'
         : manifest.format_version === 5 ? 'This backup includes archived beans and WebP photos. Restore with a current CoffeeOS version. Any declared legacy fields and photo bytes are preserved exactly.'
         : manifest.format_version === 4 ? 'This backup supports WebP photos. Restore with a current CoffeeOS version. Any declared legacy fields and photo bytes are preserved exactly.'
-        : manifest.format_version === 3 ? 'Legacy whitespace-only names and IDs, and any damaged photo bytes, will be preserved exactly. Future backups require CoffeeOS backup format 3 support.' : 'Damaged legacy photo bytes will be preserved. Some photos may not display. Future backups require CoffeeOS backup format 2 support.'; preview.append(note);
+        : manifest.format_version === 3 ? 'Legacy whitespace-only names and IDs, and any damaged photo bytes, will be preserved exactly. New backups of your collection need a current CoffeeOS version.' : 'Damaged legacy photo bytes will be preserved. Some photos may not display. New backups of your collection need a current CoffeeOS version.'; preview.append(note);
     }
     const counts = document.createElement('div');
     counts.className = 'merge-counts'; counts.setAttribute('aria-live', 'polite');

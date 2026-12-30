@@ -352,7 +352,9 @@ JPEG-to-WebP conversion changes the photo representation once after retaining an
 internal copy of the original data. WebP content hashes use the additive
 `contentSha256V2` property; collections without non-null WebP retain the unchanged
 v1 algorithm and property. Archived beans use `contentSha256V3`, and known edit times
-`contentSha256V4`. An upgrade alone changes neither, so it uploads no new backup. Existing cloud files are never rewritten; Stage 68
+`contentSha256V4`. Adding edit times in an
+upgrade changes neither, so it uploads no new backup. Converting old JPEG photos to WebP
+does: the next sync after it uploads one. Existing cloud files are never rewritten; Stage 68
 removes older locally tracked files under the two-backup policy described above.
 Local/Drive previews disclose compatibility requirements. Sync retains an old
 unreadable file and uploads a new preserving snapshot even if its content hash

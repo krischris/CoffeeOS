@@ -1,5 +1,9 @@
 # CoffeeOS backup formats 1–6
 
+New backups always use format 6. Formats 1–5 are historical: they stay readable, and only
+retained recovery copies from older releases still package as one of them. Where a section on
+an older format says what an export uses, it describes releases of that time.
+
 This is the normative archive and logical data schema contract. The generated
 [example-v1.coffeeos](fixtures/example-v1.coffeeos) includes three beans (one with
 a JPEG, one with no sessions), two sessions, nulls, empty strings, Unicode,
@@ -138,9 +142,9 @@ shape, without rewriting, decoding or discarding its bytes. Existing saved value
 remain accessible on startup, and an unchanged historical photo can be retained
 when editing its bean. Replacement photos still use the new validation.
 
-Exports inspect their actual staged tables before offering a download. Healthy
-collections retain format 1. A collection or immutable recovery containing those
-old opaque photo values exports `format_version: 2`, `data_schema_version: 1`,
+Exports inspect their actual staged tables before offering a download. Among schema 1
+tables, healthy ones package as format 1, and ones containing those old opaque photo
+values as `format_version: 2`, `data_schema_version: 1`,
 and the required manifest property `photo_encoding: "legacy-opaque-v1"`. This is
 an explicit compatibility contract: only photo validation changes; the three
 archive files, Parquet schemas, field meanings/units, checksums, limits and merge
@@ -157,9 +161,9 @@ and retained recovery bytes are never rewritten by this validation change.
 If an earlier build produced an unreadable format 1 archive containing a damaged
 photo, keep the original archive, extract its two Parquet files with a standard ZIP
 reader, and import them through the explicit legacy preservation option. This
-retains every original table value; the next export uses readable format 2. Drive
+retains every original table value; the next export is readable. Drive
 sync with a local legacy-photo collection checks the cloud archive format before
-accepting an equal fingerprint, uploading a new format 2 snapshot when an old
+accepting an equal fingerprint, uploading a new preserving snapshot when an old
 format 1 snapshot would otherwise be reused. Older Drive files remain intact.
 
 ## Consistency, bounds and merge
@@ -283,7 +287,7 @@ validation still applies: NULL, empty/space-trimmed-empty required strings,
 duplicate keys, orphan sessions and invalid dates/numbers remain rejected.
 Damaged photos have their own independent preservation checkbox.
 
-A collection or immutable recovery containing these values exports format 3,
+Schema 1 tables containing these values package as format 3,
 with `data_schema_version: 1`, `text_encoding: "legacy-whitespace-v1"` and
 `photo_encoding: "legacy-opaque-v1"`. Format 3 includes format 2's photo
 preservation allowance, whether or not that particular collection needs it.
@@ -293,11 +297,11 @@ replacement labels or reassigned IDs occur. The filename includes
 `-legacy-fields-v3`, and local/Drive previews disclose the required reader version.
 
 Schema 1 recovery exports still use format 1 when healthy, or format 2 for damaged
-photos only. Current schema 2 snapshots use format 4 below.
+photos only. Newer tables declare the same text exception in formats 4–6 below.
 Older readers reject format 3. If an old format 1/2 archive contains whitespace
 fields that its reader rejects, retain the original, extract both Parquet tables,
 and import using the explicit legacy text option (and photo option if needed).
-The next export produces readable format 3. Internal recovery exports inspect the
+The next export is readable. Internal recovery exports inspect the
 saved bytes, so older immutable copies work without rewriting their keys or payloads.
 Drive creates a new readable compatibility backup even when an unreadable older
 archive has the same content fingerprint; the original remote file is retained.
@@ -307,7 +311,7 @@ archive has the same content fingerprint; the original remote file is retained.
 [example-v4.coffeeos](fixtures/example-v4.coffeeos) is a separate WebP example;
 the historical format 1 example remains unchanged.
 
-New database snapshots use format 4, `data_schema_version: 2` and
+Format 4 uses `data_schema_version: 2` and
 `photo_encoding: "jpeg-webp-v1"`. The schema 1 columns above retain their names,
 types, units, ordering and meanings. Schema 2 appends one nullable VARCHAR column
 to `beans`: `photo_webp`, logical type `webp_data_url`, with no unit. Its value is
@@ -434,8 +438,12 @@ Retained recoveries without the column still package as formats 1–5.
 Adding or editing a record sets `updated_at` in the same transaction, and so does archiving
 or unarchiving a bean. Photo conversion, other automatic work and a save that changes nothing
 do not. A new value is the device time, or one microsecond after the record's previous value
-if that is later. It never passes the last valid instant of year 9999, so its backup stays
-importable.
+if that is later.
+
+**Known limit:** an edit time never passes the last valid instant of year 9999, so that its
+backup stays importable. Only an imported time can be that late. Later edits of such a record
+keep the same time, so a merge with an older version of it treats them as equal and keeps the
+version on the device.
 
 Separate-table CSV/Parquet exports gain `updated_at`; the combined file gains
 `bean_updated_at` after `bean_archived_at` and the session's `updated_at` at the end. All are
@@ -449,10 +457,12 @@ release since, the first copy stays and another is added under
 `schema-v4-before-edit-time:<random UUID>`; unchanged retries add none. The same check covers
 the older recovery keys pending in that upgrade. Every pending copy is stored before the first `ALTER`, and all
 missing columns of both tables are added in one transaction with a checkpoint directly after
-it. Existing records keep an unknown edit time. Storage identities are unchanged.
+it. The copies are internal: the app has no control to open them. Existing records keep an unknown edit time. Storage identities are unchanged.
 
 Content hashes keep omitting optional all-null columns, so upgrading alone keeps the
-fingerprint and uploads no new Drive backup. Once any record has a known edit time,
+fingerprint and uploads no new Drive backup. The one exception is older than this format: a
+direct upgrade from a release before WebP photos converts saved JPEGs, which changes the
+fingerprint, so the next sync uploads one new backup. Once any record has a known edit time,
 `coffeeos-content-v4` includes `updated_at` of each table that has one, together with the
 other optional columns in use. Drive publishes it under the additive `contentSha256V4`
 property.

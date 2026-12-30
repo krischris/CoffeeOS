@@ -1144,7 +1144,6 @@ const differs = (columns: readonly string[]) => `(${columns.map(key => `i."${key
  * counts: a JPEG behind a WebP never stands in for it. A photo that cannot be shown leaves
  * the bean without one, free for a good photo from another backup. */
 async function findUsablePhotos(connection: duckdb.AsyncDuckDBConnection): Promise<SkippedPhotos | null> {
-  await connection.query('CREATE TEMP TABLE incoming_usable_photos (id VARCHAR)');
   const candidates = await queryRows<{ id: string; photo: string }>(connection,
     `SELECT i.id, COALESCE(i.photo_webp, i.photo_jpeg) AS photo FROM incoming_beans i JOIN beans e ON e.id = i.id
       WHERE i.updated_at IS NULL AND e.updated_at IS NULL AND e.photo_webp IS NULL AND e.photo_jpeg IS NULL
@@ -1183,6 +1182,16 @@ async function planMerge(connection: duckdb.AsyncDuckDBConnection, table: typeof
   for (const row of await queryRows<{ outcome: MergeOutcome; count: number }>(connection,
     `SELECT outcome, count(*)::INTEGER AS count FROM merge_${table} GROUP BY outcome`)) plan[row.outcome] = row.count;
   return plan;
+}
+
+/** What a confirmation must still find as it was reviewed. An override or replacement does not
+ * depend on the photo check, which only moves beans between `updated` and `kept`. */
+function comparable(preview: ImportPreview, exact: boolean): string {
+  if (!exact) return JSON.stringify(preview);
+  return JSON.stringify([preview.revision, ...tables.map(table => {
+    const { new: added, updated, kept, unchanged, localOnly } = preview[table];
+    return [added, updated + kept, unchanged, localOnly];
+  })]);
 }
 
 /** Carry out the plan for one table. Update non-key fields in place: REPLACE can delete
@@ -1388,7 +1397,13 @@ function processImport(files: ImportFile[], archive?: { legacyText?: boolean; le
         `SELECT CAST(count(*) AS INTEGER) AS count FROM incoming_brew_sessions s
           WHERE ${archive ? '' : 'NOT EXISTS (SELECT 1 FROM beans b WHERE b.id = s.bean_id) AND '}NOT EXISTS (SELECT 1 FROM incoming_beans b WHERE b.id = s.bean_id)`);
       if (orphans!.count) throw new ImportDataError('Some sessions refer to missing beans. Include their beans file in this import.');
-      const skippedPhotos = await findUsablePhotos(connection);
+      // Only "Keep latest changes" depends on what this browser can show. Confirming an override
+      // or a replacement never waits for the decoder, unless a changed collection needs a new
+      // preview, which also shows the default choice.
+      const exact = choice === 'backup' || Boolean(archive?.replace);
+      const outdated = Boolean(archive?.preview) && archive!.preview!.revision !== collectionRevision;
+      await connection.query('CREATE TEMP TABLE incoming_usable_photos (id VARCHAR)');
+      const skippedPhotos = exact && !outdated ? null : await findUsablePhotos(connection);
       // Merges never compare or write a column the file lacks. Both photo columns describe
       // one photo, though: a file from before WebP says which photo a bean had.
       const hasPhotos = importedOptional.beans.has('photo_jpeg') || importedOptional.beans.has('photo_webp');
@@ -1419,19 +1434,19 @@ function processImport(files: ImportFile[], archive?: { legacyText?: boolean; le
           const [local] = await queryRows<TableCounts>(connection, `SELECT
             (SELECT count(*)::INTEGER FROM beans) AS beans,
             (SELECT count(*)::INTEGER FROM brew_sessions) AS brew_sessions`);
-          let exact = collectionRevision === archive.verify.revision && Boolean(local);
+          let same = collectionRevision === archive.verify.revision && Boolean(local);
           for (const table of tables) {
             // Unlike a merge, an exact copy also has the same edit times.
             const columns = [...compared(table), ...(importedOptional[table].has('updated_at') ? ['updated_at'] : [])];
-            const [same] = await queryRows<{ count: number }>(connection,
+            const [match] = await queryRows<{ count: number }>(connection,
               `SELECT count(*)::INTEGER AS count FROM incoming_${table} i JOIN ${table} e ON e.id = i.id WHERE NOT ${differs(columns)}`);
-            exact &&= local![table] === counts[table] && same!.count === counts[table];
+            same &&= local![table] === counts[table] && match!.count === counts[table];
           }
-          if (!exact) throw new ImportDataError('Round-trip comparison stopped: local records changed or differ from the downloaded backup. No local records were written.');
+          if (!same) throw new ImportDataError('Round-trip comparison stopped: local records changed or differ from the downloaded backup. No local records were written.');
           await connection.query('ROLLBACK');
           return counts;
         }
-        if (!archive.empty && (!archive.preview || JSON.stringify(preview) !== JSON.stringify(archive.preview))) {
+        if (!archive.empty && (!archive.preview || comparable(preview, exact) !== comparable(archive.preview, exact))) {
           await connection.query('ROLLBACK');
           return preview;
         }

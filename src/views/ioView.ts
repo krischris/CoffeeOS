@@ -191,7 +191,7 @@ export function createIOView(container: HTMLElement, onImported: () => Promise<v
         const result = await confirmBackup(prepared!, chosen);
         if ('revision' in result) {
           prepared!.preview = result; showPreview();
-          status.textContent = 'Your collection changed. Review the refreshed counts and confirm again.';
+          status.textContent = 'Your collection or the photo check changed. Review the refreshed counts and confirm again.';
           return;
         }
         clearPreview(); uploaded = null; form.reset();

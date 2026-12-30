@@ -486,7 +486,7 @@ the one the app shows counts: the WebP if there is one, otherwise the JPEG. If t
 be decoded, nothing is added, not even a JPEG saved behind a WebP: the app did not show it,
 and it could keep out a good photo from another backup. The backup file still has it. If the decoder itself fails, the photo is
 not added either, nothing is marked as damaged, and a later import can add it; the review and
-the result say so. If all compared
+the result say so. Override and Replace need no such check and never wait for the decoder. If all compared
 fields match, the record is unchanged and keeps the later known edit time. A file without the
 column has unknown edit times.
 

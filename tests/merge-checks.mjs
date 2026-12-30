@@ -257,6 +257,33 @@ export async function checkOldBackupMerges({evaluate}) {
         await mergePair(source);same(await stored(),webpOnly,source+' '+kind+': a healthy retry adds the right photo');
       }
     }
+    // REV-20261230-06-F8: an override or replacement never depends on the decoder. The default
+    // merge asks again when the photo check gives another result.
+    const broken2=()=>Promise.reject(Error('Decoder unavailable')),withDecoder=async(replacement,action)=>{let calls=0;
+      HTMLImageElement.prototype.decode=function(){calls++;return (replacement??decode).call(this);};
+      try{return [await action(),calls];}finally{HTMLImageElement.prototype.decode=decode;}};
+    for(const [reviewed,confirmed] of [[null,broken2],[broken2,null],[null,()=>new Promise(()=>{})]]){
+      for(const [name,confirm] of [['override',p=>b.confirmBackup(p,'backup')],['replace',p=>b.replaceBackup(p)]]){
+        await resetPair();const [prepared]=await withDecoder(reviewed,()=>b.prepareBackup(hidden.archive)),copies=(await db.listImportRecoveries()).length;
+        const [result,calls]=await withDecoder(confirmed,()=>confirm(prepared));
+        check(!('revision' in result)&&calls===0,name+' completes at once without the decoder');
+        same(await stored(),pairOf.map(()=>[webp,jpeg]),name+' restores both photo columns exactly');
+        check((await db.listImportRecoveries()).length===copies+1,name+' keeps a recovery copy');
+        // A real change still needs another review.
+        await resetPair();const [stale]=await withDecoder(reviewed,()=>b.prepareBackup(hidden.archive));
+        await db.updateBean('one',{name:'Changed since the review',roast_date:null,freeze_date:null});
+        const changed=await hash(),refreshed=await confirm(stale);
+        check('revision' in refreshed&&refreshed.beans.updated===2&&refreshed.beans.kept===1&&await hash()===changed,name+' asks again after a real change');
+      }
+    }
+    for(const [reviewed,confirmed] of [[null,broken2],[broken2,null]]){
+      await resetPair();const [prepared]=await withDecoder(reviewed,()=>b.prepareBackup(hidden.archive)),before=await hash();
+      const [refreshed]=await withDecoder(confirmed,()=>b.confirmBackup(prepared));
+      check('revision' in refreshed&&refreshed.revision===prepared.preview.revision&&await hash()===before,'the default merge asks again when the photo check changes');
+    }
+    // A CSV or Parquet override does not decode anything either.
+    await resetPair();const [,fileCalls]=await withDecoder(broken2,()=>db.importData(hidden.files,{choice:'backup'}));
+    check(fileCalls===0,'an override of files needs no decoder');same(await stored(),pairOf.map(()=>[webp,jpeg]),'override of files');
     // The WebP is conclusively damaged: still no hidden JPEG, and the slot stays free.
     await clear();await load([bean('slot','Backup',null,brokenWebP,jpeg)]);const damagedPair=await saveOld(...columns[5]);
     await reset();const refusedPair=await merge(damagedPair);

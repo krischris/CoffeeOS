@@ -220,7 +220,7 @@ export function createDriveView(container: HTMLElement, onImported: () => Promis
     void run(async () => {
       committing = true; render();
       const result = await driveStep(mode === 'merge' ? 'Merge snapshot' : 'Replace snapshot', () => mode === 'merge' ? confirmBackup(prepared!, chosen) : replaceBackup(prepared!));
-      if ('revision' in result) { prepared!.preview = result; preview(); status.textContent = 'Your collection changed. Review the refreshed counts and confirm again.'; return; }
+      if ('revision' in result) { prepared!.preview = result; preview(); status.textContent = 'Your collection or the photo check changed. Review the refreshed counts and confirm again.'; return; }
       clearPreview(); status.textContent = `${mode === 'merge' ? `Merged backup. ${describeResult(result, chosen)}` : `Replaced with ${result.beans} beans and ${result.brew_sessions} brew sessions.`} No automatic upload was started.`;
       await driveStep('Refresh app views', onImported);
     });

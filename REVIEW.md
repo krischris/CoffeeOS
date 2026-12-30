@@ -102,12 +102,24 @@ Combined result on merged `fe9226e` (headless Firefox/OPFS, macOS, Google mocked
 - The `upgrade-*`, `db` and `db-firefox-mvp` Firefox suites passed at the same commit in
   the storage worktree, run `2026-12-30T12-12-13.819Z-96171`.
 
+### 2026-12-30, Safari page cache (Claude Opus 5.6, implementer self-check)
+
+A Safari test failure led to a defect that is also in the released `3aab895`. Safari 27.3.1
+keeps a page that is navigated away from, with its database engine. On OPFS a newly opened
+CoffeeOS could then not start. On IndexedDB, returning with Back resumed the old copy of the
+collection, and its next save **lost records** saved meanwhile. Both were reproduced in
+Safari on a build of `3aab895`.
+
+Fixed in [src/db.ts](src/db.ts) by `c79bd75` and `2e626bd` (Stage 79). Coverage:
+`tests/page-return-checks.mjs`, run by `review-<browser>` and `review-opfs-safari`. Returning
+with Back now reloads the page, so an unsaved draft is lost there.
+
 Remaining gaps:
 
-- No Safari run covers the fixes for these reviews. `tests/current-build-browser.mjs` and
-  `tests/bean-upgrade.mjs` still assume that Safari automation uses IndexedDB, while
-  Safari 27.3.1 selects OPFS (Stage 73), so their Safari suites probably need adjusting.
-- Physical iPhone/iPad, the deployed host, live Google and the full suite are unverified.
+- Safari results and open Safari items are in [TESTS.md](TESTS.md).
+- If the last Safari window closes while an update downloads, that update stays pending until
+  a newer build is deployed. The active build keeps working. The `3aab895` worker does the same.
+- Physical iPhone/iPad, the deployed host and live Google are unverified.
 
 ## Reviewer recheck and sign-off
 
@@ -122,6 +134,16 @@ those fixes:
 | REV-20261129-01-F4 | Resolved | [REV-20261230-01](docs/reviews/REV-20261230-01.md) |
 | REV-20261129-01-F5 | Resolved | [REV-20261230-01](docs/reviews/REV-20261230-01.md) |
 
-Sign-off for the fixes above is withheld. A reviewer who wrote none of them should
-recheck `3aab8951389db09f99f15ef59760f37aae226622..fe9226e035de8312730f567cc7c7ad803d32d60c`,
-which also contains Stage 73, not yet independently reviewed. [Review ledger](REVIEW_LEDGER.md)
+### 2026-12-30 · REV-20261230-04 (Claude, Opus 5.6; wrote none of the code or fixes)
+
+[Report](docs/reviews/REV-20261230-04.md). Every finding marked "Implemented" above is
+**resolved**. REV-20261230-01-F4 stays open for the user.
+
+| Range | Result |
+| --- | --- |
+| `3aab8951389db09f99f15ef59760f37aae226622..2b45513a676e05de2df430eb82af9cf5815e65b7` | No new findings; signed off |
+| `2b45513a676e05de2df430eb82af9cf5815e65b7..c79bd75e0893fbba35e6ddc0c4e055c9feffcfa9` | One finding, REV-20261230-04-F1 (P2); sign-off withheld |
+| `2b45513a676e05de2df430eb82af9cf5815e65b7..2e626bd3878e9d8f820ed36d6295cdac613eb095` | REV-20261230-04-F1 resolved; signed off |
+
+The sign-off rests on Node and static evidence. It is not Safari, full-suite or deployment
+approval; [TESTS.md](TESTS.md) lists the open Safari items. [Review ledger](REVIEW_LEDGER.md)

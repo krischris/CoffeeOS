@@ -4336,4 +4336,44 @@ three parallel reviews of 2026-12-30 and their fixes traceable.
 - `AGENTS_reviewer.md` and the test skill still contain their older no-commit wording;
   `AGENTS.md` states that its rule replaces it.
 - REV-20261230-01-F4 remains open for a user decision. The fixes in Stages 73-77 still
-  need an independent recheck and Safari verification.
+  need an independent recheck and Safari verification (done in Stage 79, except the
+  Safari items listed in `TESTS.md`).
+
+## Stage 79: Keep Records When Safari Restores a Left Page
+
+- [ ] **Status:** Implemented and independently reviewed 2026-12-30; the Safari items in
+  `TESTS.md` are open.
+
+### Goal
+
+Opening CoffeeOS again after leaving it in the same Safari tab always works, and returning
+with Back never overwrites records saved in the meantime. Safari tests cover both backends.
+
+### Tasks
+
+1. [x] Stop the database engine, or a startup still in progress, when a page enters the
+   browser's page cache; reload saved storage when that page is restored.
+2. [x] Add `tests/page-return-checks.mjs` for leaving while open and while starting.
+3. [x] Run `review`, `photos` and `upgrade-*` in Safari on IndexedDB and OPFS, since Safari
+   27.3 selects OPFS for new collections. Existing collections stay on IndexedDB.
+4. [x] Repair checks that assumed IndexedDB, the pre-archive bean shape or exact timing.
+
+### Acceptance Criteria (Stage 79 Gate)
+
+- Leave, open again, add a record, go Back, add another: every record remains, on both backends.
+- A page left during startup reloads on return instead of continuing with old data.
+- Storage names, formats, schemas and backups are unchanged.
+
+### Verification — 2026-12-30
+
+- Safari 27.3.1 on a build of `3aab895`: OPFS failed to open in 9 of 10 loads, and IndexedDB
+  lost a record after Back. At `c79bd75` neither happened.
+- Safari/OPFS and Safari/IndexedDB `upgrade-legacy`, `-jpeg`, `-archive`, `-recent` and
+  `photos` passed before this fix, including an upgrade closed before its checkpoint and an
+  interrupted first launch on OPFS.
+- `db-safari` and `diagnostics-safari` passed at `c79bd75`.
+- At `2e626bd` in headless Firefox: `db-firefox`, `offline-firefox`
+  (`2026-12-30T15-07-44.674Z-40358`), the page-return check, typecheck and
+  `test:inventory` passed. Firefox does not restore pages here, so it only covers the flow.
+- Behaviour change: returning with Back reloads the page, so an unsaved draft is lost.
+- Unverified: the items in `TESTS.md`, physical iPhone/iPad and the deployed host.

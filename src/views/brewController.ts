@@ -273,6 +273,8 @@ export function createBrewController(container: HTMLElement, options: {
 
   function renderSessions(): void {
     const visible = filterBean.value ? sessions.filter(session => session.bean_id === filterBean.value) : sessions;
+    // Replacing the rows must not drop focus restored to the session just edited.
+    const focused = document.activeElement?.closest<HTMLElement>('.session-list .session-card')?.dataset.sessionId;
     list.replaceChildren(...visible.map(session => renderSession(session, () => openEditor(session), async () => {
       try {
         await deleteBrewSession(session.id);
@@ -295,6 +297,10 @@ export function createBrewController(container: HTMLElement, options: {
       list.append(empty);
     }
     count.textContent = `(${visible.length})`;
+    if (focused !== undefined) {
+      const row = [...list.querySelectorAll<HTMLElement>('.session-card')].find(card => card.dataset.sessionId === focused);
+      (row?.querySelector<HTMLElement>('.session-summary') ?? newSession).focus({ preventScroll: true });
+    }
   }
 
   async function refresh(showLoading = true): Promise<void> {
@@ -398,6 +404,9 @@ export function createBrewController(container: HTMLElement, options: {
       initialDate = input('brewed_at').value;
       updateDateLabel();
       bean.replaceChildren(new Option(session.bean_name ?? 'Selected bean', session.bean_id));
+    } else {
+      // form.reset() would select the lone option left by an edit cancelled before its picker loaded.
+      bean.replaceChildren(new Option('Select a bean', ''));
     }
     updateExtraction();
     feed.hidden = true;
@@ -412,7 +421,10 @@ export function createBrewController(container: HTMLElement, options: {
   newSession.addEventListener('click', () => { openEditor(); returnFocus = newSession; });
   cancel.addEventListener('click', showFeed);
   noBeans.querySelector('button')!.addEventListener('click', () => {
-    showFeed();
+    // An import can archive or remove every bean under an open draft. Leave that
+    // draft in place; returning to this tab refreshes its picker.
+    const hasDraft = editing || [...fieldset.querySelectorAll('input')].some(field => field.value !== '');
+    if (!hasDraft) showFeed();
     options.onAddBean();
   });
   pickerError.querySelector('button')!.addEventListener('click', () => void loadBeans());

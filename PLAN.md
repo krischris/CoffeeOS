@@ -4092,6 +4092,72 @@ It has no ready marker, cannot activate, and is removed when a later build activ
   timing and the deployed host. The MVP selection is covered in Node only. A first
   install that fails outright still opens on IndexedDB and stays there, as before.
 
+## Stage 74: Repair UI Findings from REV-20261230-03
+
+- [ ] **Status:** Implemented 2026-12-30; awaiting independent recheck and
+  Safari verification.
+
+### Goal
+
+Fix the seven UI findings of review REV-20261230-03 without changing storage,
+formats or stored records. The fixes belong to Stages 3, 4, 15, 21, 32 and 72.
+
+### Tasks
+
+1. [x] **F1 (P2), wrong bean preselected.** Editing leaves only that session's bean
+   in the picker until the list loads. Cancelling early, or after a failed load, made
+   the next New Session select it on form reset. A new session always starts from
+   the blank option.
+2. [x] **F2 (P3), edit blocked by the user's own archive action.** An open edit of
+   the archived/unarchived bean adopts the resulting record only when nothing but
+   the archive state differs. Every other change remains an edit conflict.
+3. [x] **F3 (P3), line breaks lost from names.** Compare an untouched name with the
+   input's initial value and keep the original text.
+4. [x] **F4 (P3), float error at chart boundaries.** Position and classify the
+   extraction rounded to nine decimals; stored values keep full precision.
+5. [x] **F5 (P3), hidden add form.** Opening the form from Brew Controller closes an
+   inspected bean first.
+6. [x] **F6 (P3), feedback and focus.** Announce a saved bean edit in the collection
+   status, and keep focus on the edited session when the feed rows are replaced.
+7. [x] **F7 (P3), draft discarded.** With entries in the editor, "Open Bean Manager"
+   leaves the draft open; an empty new session still closes.
+8. [x] Add `tests/ui-remediation-checks.mjs` to the registered review suite.
+
+### Acceptance Criteria (Stage 74 Gate)
+
+- With the picker read held or failed, cancelling an edit and starting a new session
+  shows "Select a bean", and Save adds nothing until a bean is chosen.
+- Archiving or unarchiving a bean under its open edit saves both changes; a rename
+  made elsewhere still conflicts and is not overwritten.
+- No-op and date-only edits keep an imported name with a line break exactly.
+- 12.8/160/1.44 and 13.2/220/1.32 are Ideal; exact 14% and 26% plot; 22.01% stays
+  Bitter and 26.01% stays off the chart.
+- With every bean archived and one inspected, "Open Bean Manager" shows the form
+  with Name focused. A draft with entries is still open on return and can be saved.
+- A saved bean edit is announced outside the closed form; a saved session edit
+  leaves focus on that session.
+- Build, inventory and focused checks pass in Safari. Storage, startup, formats,
+  dependencies, service worker and origin are unchanged.
+
+### Verification — 2026-12-30 (implementer self-check)
+
+- `uv run npm run build`, `test:inventory` and `test:harness` (11/11) passed.
+- `tests/ui-remediation-checks.mjs` passed in headless Firefox/OPFS on the production
+  `/CoffeeOS/` fixture. Undoing each fix in turn made it fail (nine runs, including
+  a looser F2 rule that would overwrite a change made elsewhere).
+- Harness run `2026-12-30T11-46-46.871Z-75063`: `db-firefox` and `photos-firefox` passed.
+  `review-firefox` passed startup, bean, swipe, edit, delete and the new checks, then
+  stopped in `session-filter` at the known missing `/element` adapter route.
+- One-off runs covered what follows that stop: archive, backup, review remediation,
+  history scale and worker recovery passed; `session-filter` passed with a scripted
+  click in place of the native pointer.
+- F7 was checked by archiving beans through the database and re-entering the tab, which
+  runs the same refresh as an import; no import was timed against an open draft.
+- After rebasing onto Stages 73 and 76, build, inventory, `test:harness` and the Node
+  tests passed again, and `review-firefox` gave the same result.
+- Not run: any Safari check, physical iOS touch/keyboard/VoiceOver, the full suite and
+  upgrade suites (no storage, startup or format code changed).
+
 ## Stage 76: Reliable Drive Transfers and Connection State
 
 - [x] **Status:** Complete locally 2026-12-30; focused Node and headless Firefox checks

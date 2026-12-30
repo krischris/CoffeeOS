@@ -300,6 +300,12 @@ export function createBeanManager(container: HTMLElement): { refresh: () => Prom
   function openForm(): void {
     if (saving) return;
     if (editing) resetEditor();
+    // An inspected bean covers this panel and hides the form.
+    const inspected = list.querySelector<HTMLElement>('.bean-card.is-expanded');
+    if (inspected) {
+      inspected.classList.remove('is-expanded');
+      inspected.querySelector('details')!.open = false;
+    }
     setFormOpen(true);
     name.focus({ preventScroll: true });
   }
@@ -334,6 +340,8 @@ export function createBeanManager(container: HTMLElement): { refresh: () => Prom
   let refreshVersion = 0;
   let saving = false;
   let editing: Bean | null = null;
+  // The input drops line breaks, so an untouched name is compared with this.
+  let initialName = '';
   let photo: string | null = null;
   let processingPhoto = false;
   let photoVersion = 0;
@@ -367,6 +375,8 @@ export function createBeanManager(container: HTMLElement): { refresh: () => Prom
     resetEditor();
     editing = bean;
     name.value = bean.name;
+    initialName = name.value;
+    collectionMessage.textContent = '';
     if (bean.roast_date) roastDate.value = bean.roast_date;
     else roastDate.valueAsDate = null;
     if (bean.freeze_date) freezeDate.value = bean.freeze_date;
@@ -440,14 +450,23 @@ export function createBeanManager(container: HTMLElement): { refresh: () => Prom
     }
   }
 
+  /** Keep an open edit of this bean saveable after the user archives it here. Any
+   * other difference keeps the original, so real conflicts are still detected. */
+  function followArchiveChange(before: Bean, after: Bean | undefined): void {
+    const same = (left: Bean, right: Bean) => (['id', 'name', 'roast_date', 'freeze_date', 'created_at', 'photo_jpeg', 'photo_webp'] as const)
+      .every(key => left[key] === right[key]);
+    if (editing && after && editing.archived_at === before.archived_at && same(editing, before) && same(before, after)) editing = after;
+  }
+
   async function changeArchived(bean: Bean): Promise<void> {
     const archived = !bean.archived_at;
     // The rendered bean is the original: a record changed elsewhere (for example
     // by an import) is never archived or announced under its stale details.
-    try { await setBeanArchived(bean.id, archived, bean); }
+    try { followArchiveChange(bean, await setBeanArchived(bean.id, archived, bean)); }
     catch (failure) {
       if (failure instanceof CommittedWriteError) {
         await refresh();
+        followArchiveChange(bean, loaded?.beans.find(item => item.id === bean.id));
         collectionWarning.textContent = 'The change was applied, but storage could not be confirmed. Export a backup from IO before closing this tab.';
         collectionWarning.hidden = false;
         return;
@@ -530,13 +549,14 @@ export function createBeanManager(container: HTMLElement): { refresh: () => Prom
     error.hidden = true;
     try {
       const unchangedPhoto = original && photo === (original.photo_webp ?? original.photo_jpeg ?? null);
-      const input = { name: original && name.value === original.name ? original.name : name.value.trim(), roast_date: roastDate.value || null, freeze_date: freezeDate.value || null,
+      const input = { name: original && name.value === initialName ? original.name : name.value.trim(), roast_date: roastDate.value || null, freeze_date: freezeDate.value || null,
         photo_jpeg: unchangedPhoto ? original.photo_jpeg : photo?.startsWith('data:image/jpeg;') ? photo : null,
         photo_webp: unchangedPhoto ? original.photo_webp : photo?.startsWith('data:image/webp;') ? photo : null };
       const bean = await (original ? updateBean(original.id, input, original) : addBean(input));
       resetEditor();
       if (original) setFormOpen(false);
-      message.textContent = `${original ? 'Saved' : 'Added'} ${bean.name}.`;
+      // The form closes after an edit, so its own message would stay unseen until reopened.
+      (original ? collectionMessage : message).textContent = `${original ? 'Saved' : 'Added'} ${bean.name}.`;
       if (!original && showArchived) setShowArchived(false);
       await refresh();
     } catch (failure) {

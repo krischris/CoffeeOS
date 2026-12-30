@@ -64,7 +64,10 @@ export function createBrewingChart(): {
   const point = element.querySelector('.brewing-chart-point')!;
   const summary = element.querySelector('figcaption')!;
 
-  function update(extraction: number | null, tds: number | null): void {
+  function update(calculated: number | null, tds: number | null): void {
+    // Division can land a hair outside an exact 14/18/22/26% boundary. Only the
+    // chart position is corrected; the stored extraction keeps full precision.
+    const extraction = calculated === null ? null : Number(calculated.toFixed(9));
     result.setAttribute('hidden', '');
     let message = 'Enter positive dose, yield, and TDS values to plot your brew.';
     if (extraction !== null && tds !== null && Number.isFinite(extraction) && Number.isFinite(tds) && extraction > 0 && tds > 0) {

@@ -6,7 +6,15 @@ await import('./prepare-bean-upgrade.mjs');
 const browser = await fixtureBrowser();
 const host = await startFixtureServer('.cache/bean-upgrade', 'previous');
 const {faults} = host;
-const {api, sync, evaluate, ready, waitFor} = browser;
+const {api, sync, evaluate, waitFor} = browser;
+// In Firefox the engine now and then never loads after the many failed starts and closed
+// pages of this suite, in released builds and in the current one. As a user would, reload
+// once. The log shows it, and every record is still compared afterwards.
+const ready = () => browser.ready().catch(async error => {
+  if (!error.message.startsWith('Startup timed out')) throw error;
+  console.log('The engine did not load; reloading once:', faults.build);
+  await api('/refresh', {}); await browser.ready();
+});
 const base = 'http://127.0.0.1:5175/CoffeeOS/';
 async function checkIsolationWorker() {
   const worker = await fetch(new URL('coi-serviceworker.js', base));
@@ -103,14 +111,7 @@ try {
       assert.equal(await evaluate('return (await getDB()).getStorageMode();'), null);
       faults[fault] = '';
       faults.build = 'previous';
-      await api('/refresh', {});
-      // In Firefox a released build's engine now and then does not start right after the
-      // failed page closes (seen with 2ccf66c and 3aab895). As its user would, reload once.
-      await ready().catch(async error => {
-        if (!error.message.startsWith('Startup timed out')) throw error;
-        console.log('Previous build did not start; reloading it once after', fault, failure);
-        await api('/refresh', {}); await ready();
-      });
+      await api('/refresh', {}); await ready();
       assert.deepEqual(await evaluate('const db=await getDB();return {beans:await db.getBeans(),sessions:await db.getBrewSessions()};'), {beans:seeded.beans,sessions:seeded.sessions}, `${fault} ${failure} keeps the previous build working`);
       await evaluate('await (await getDB()).closeDB();');
       await api('/url', {url:'about:blank'});

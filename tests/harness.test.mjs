@@ -19,6 +19,7 @@ test('routine runs select Safari only; Firefox and profiling require explicit op
   assert.ok(defaults.some(suite => suite.id === 'upgrade-jpeg-safari'));
   assert.ok(defaults.some(suite => suite.id === 'upgrade-archive-safari'));
   assert.ok(defaults.some(suite => suite.id === 'offline-safari'));
+  assert.ok(defaults.some(suite => suite.id === 'offline-opfs-safari'));
   assert.ok(defaults.some(suite => suite.id === 'python-roundtrip-safari'));
   assert.ok(defaults.every(suite => !suite.browser || suite.browser === 'safari'));
   assert.ok(defaults.every(suite => !suite.extended));

@@ -205,6 +205,10 @@ immutable recoveries and local backup creation/validation. Additional checks
 cover failed storage startup, missing/corrupt/interrupted update downloads,
 injected shell-cache quota failure, coherent cache repair, waiting updates with
 drafts, scope-limited cleanup, the helper exception and a headerless first visit
-on a second isolated localhost origin. Quota injection is not a real disk-full
+on a second isolated localhost origin. Stage 73 adds a populated update from the
+released worker at `3aab895`, which cached both DuckDB engines, on its own port,
+and asserts through the origin's request log that updates never download an
+unchanged engine. `tests/offline-worker.test.mjs` runs the worker source in Node
+for engine selection, parallel limits, reuse, resume, stalls and full storage. Quota injection is not a real disk-full
 capacity measurement. These desktop checks do not replace physical airplane-mode
 and Home Screen/storage-eviction acceptance.

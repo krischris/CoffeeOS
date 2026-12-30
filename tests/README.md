@@ -47,7 +47,8 @@ override executable locations. The runner does not change the normal browser pro
 | Mocked Drive adapter, authorization, restore/revision races, content fingerprints, diagnostics, removed recovery UI | Both browsers/backends |
 | Production helper isolation/worker update, repository subpath startup/ownership; Safari navigation, writes and reload via built UI | Both browsers |
 | Populated build replacement, exact records, old CSV/Parquet imports, failed upgrades/rollback, locks, editing/deletion | Both browsers; schema-v1, pre-WebP, pre-archive and previous committed `HEAD` |
-| Real offline worker, cold startup, failed/corrupt/quota update, disconnected writes/backups | Both browsers; pinned pre-offline baseline |
+| Real offline worker, cold startup, failed/corrupt/quota update, disconnected writes/backups | Both browsers; pinned pre-offline and released-worker baselines |
+| Offline worker engine selection, parallel/stalled/resumed downloads, reuse and cleanup | Local Node with in-memory caches |
 | MVP IndexedDB fallback; dedicated reduced-motion swipe regressions | Opt-in Firefox; reduced-motion checks use a separate profile and no old build |
 | Unique-photo STORE/DEFLATE backup stress | Routine backup suite in each selected browser |
 | Coarse process RSS while running backup stress | Opt-in extended Desktop Safari run |
@@ -76,7 +77,8 @@ history and worker helpers run only in the current-production owner:
 | `photos-<browser>` | Current production fixture: WebP migration rollback/retry and once-only conversion, photo compression and full photo workflows |
 | `drive-<browser>` | Mocked Drive transfers, content/revision races, restore and recovery-view regressions, once per selected browser |
 | `motion-firefox` | Only swipe assertions with native reduced-motion preference; explicitly select Firefox |
-| `offline-<browser>` | Real generated production worker and disconnected cold startup/update/write/backup compatibility |
+| `offline-<browser>` | Real generated production worker and disconnected cold startup/update/write/backup compatibility; Safari on IndexedDB, Firefox on OPFS |
+| `offline-opfs-safari` | The same offline matrix on OPFS, which Safari 27.3 and later select |
 
 Current production fixtures add automation-only hooks under `.cache/`; none ship
 in `dist/`. Their isolation-only worker supports injected network/startup faults.

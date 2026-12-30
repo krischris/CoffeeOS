@@ -43,6 +43,10 @@ for (const browser of browsers) {
     browser, resources: [browser], port: 5177, env: { TEST_PREVIOUS_REF: '6ec3ef8' },
   }));
 }
+// Safari 27.3 and later select OPFS; the default offline suite keeps IndexedDB.
+suites.push(node('offline-opfs-safari', 'offline-browser', {
+  browser: 'safari', resources: ['safari'], port: 5177, env: { TEST_PREVIOUS_REF: '6ec3ef8', TEST_STORAGE_MODE: 'opfs' },
+}));
 suites.push(node('backup-memory-safari', 'measure-backup-memory', { browser: 'safari', resources: ['dev', 'safari'], extended:true }));
 suites.push(node('motion-firefox', 'motion-browser', {
   browser: 'firefox', resources: ['firefox-reduced'], port: 5175,

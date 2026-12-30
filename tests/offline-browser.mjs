@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { readFile, writeFile } from 'node:fs/promises';
+import { cp, readFile, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { resolve, extname } from 'node:path';
 import { firefoxAdapter } from './firefox-upgrade-adapter.mjs';
@@ -30,28 +31,45 @@ await writeFile(indexPath, index);
 build('candidate');
 await writeFile(indexPath, index.replace('<head>', '<head><meta name="offline-test-build" content="next">'));
 build('offline-next');
-await writeFile(workerPath, worker.replace('const bytes = await response.arrayBuffer();', `
-  if(file.path.includes('.worker-')) throw new DOMException('Injected shell quota failure','QuotaExceededError');
-  const bytes = await response.arrayBuffer();`));
+// An unchanged engine is reused, so faults target a file every update downloads.
+const quotaPoint = 'const reader = response.body.getReader();';
+assert.ok(worker.includes(quotaPoint), 'quota fault needs its injection point');
+await writeFile(workerPath, worker.replace(quotaPoint, `
+  if(file.path==='index.html') throw new DOMException('Injected shell quota failure','QuotaExceededError');
+  ${quotaPoint}`));
 build('offline-quota');
 await writeFile(workerPath, worker);
 
+const releasedRef = '3aab895';
 const manifests = {};
 for (const name of ['candidate', 'offline-next', 'offline-quota']) {
   const text = await readFile(resolve(root, name, 'coi-serviceworker.js'), 'utf8');
   manifests[name] = JSON.parse(text.match(/^const offlineBuild = (.+);$/m)[1]);
 }
+// The last release before engine selection cached both engines and had no sizes.
+// Replay its actual worker over the same assets to cover updating from it.
+{
+  const releasedWorker = execFileSync('git', ['show', releasedRef + ':public/coi-serviceworker.js'], { encoding: 'utf8' });
+  await cp(resolve(root, 'candidate'), resolve(root, 'released'), { recursive: true });
+  const files = manifests.candidate.files.map(({ path, hash }) => ({ path, hash: path === 'coi-serviceworker.js' ? createHash('sha256').update(releasedWorker).digest('hex') : hash }));
+  manifests.released = { id: createHash('sha256').update(JSON.stringify(files)).digest('hex'), files };
+  assert.ok(releasedWorker.includes('const offlineBuild = null;'));
+  await writeFile(resolve(root, 'released/coi-serviceworker.js'), releasedWorker.replace('const offlineBuild = null;', `const offlineBuild = ${JSON.stringify(manifests.released)};`));
+}
 const prefix = '/CoffeeOS/';
 let served = 'previous', offline = false, failedAsset = '', failedKind = '', blocked = 0;
 const workerRequests = [];
+const downloads = [];
+const mode = process.env.TEST_STORAGE_MODE ?? (process.env.TEST_FIREFOX ? 'opfs' : 'indexeddb');
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png' };
-const server = createServer(async (req, res) => {
+const respond = async (req, res) => {
   if (offline) { blocked++; req.socket.destroy(); return; }
   try {
     const url = new URL(req.url, 'http://localhost');
     if (!url.pathname.startsWith(prefix)) { res.writeHead(404).end(); return; }
     const path = url.pathname.slice(prefix.length) || 'index.html';
     if (path.includes('.worker-') || path.endsWith('.wasm')) workerRequests.push({ path, served, destination: req.headers['sec-fetch-dest'] });
+    downloads.push(path);
     if (path.includes('..')) { res.writeHead(400).end(); return; }
     if (path === failedAsset) {
       if (failedKind === 'network') { req.socket.destroy(); return; }
@@ -66,8 +84,10 @@ const server = createServer(async (req, res) => {
     if (served === 'previous') Object.assign(headers, { 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp' });
     res.writeHead(200, headers).end(data);
   } catch (error) { console.log('Origin request failed', req.url, String(error)); res.writeHead(404).end(); }
-});
+};
+const server = createServer(respond), releaseServer = createServer(respond);
 await new Promise((resolve, reject) => { server.once('error', reject); server.listen(5177, '127.0.0.1', resolve); });
+await new Promise((resolve, reject) => { releaseServer.once('error', reject); releaseServer.listen(0, '127.0.0.1', resolve); });
 const base = 'http://127.0.0.1:5177/CoffeeOS/';
 const endpoint = process.env.SAFARI_WEBDRIVER_URL ?? 'http://127.0.0.1:4444';
 const firefox = process.env.TEST_FIREFOX ? await firefoxAdapter() : null;
@@ -120,16 +140,32 @@ async function updateState() {
     return {state:worker.state,waiting:Boolean(reg.waiting)};`);
 }
 async function cacheKeys() { return evaluate('return await caches.keys();'); }
+const shellReady = name => evaluate(`return await caches.has('${shellName(name)}') && Boolean(await (await caches.open('${shellName(name)}')).match(new URL('.offline-ready',location.href)));`);
+// Move an empty first-use collection to the tested backend. IndexedDB remains the
+// saved backend of existing Safari collections, so it needs coverage either way.
+async function useBackend(backend) {
+  if (await evaluate('return window.__testDB.getStorageMode();') !== backend) {
+    assert.equal(backend, 'indexeddb', 'this browser cannot open the OPFS backend');
+    await evaluate(`const db=window.__testDB;if((await db.getBeans()).length)throw Error('Only an empty collection can move');
+      const {beans,brew_sessions}=(await db.captureDriveSnapshot()).snapshot.data;await db.closeDB();
+      const store=await new Promise((resolve,reject)=>{const r=indexedDB.open('coffeos-snapshots',1);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+      await new Promise((resolve,reject)=>{const tx=store.transaction('snapshots','readwrite');tx.objectStore('snapshots').put({beans,brew_sessions},'tables-v1');tx.objectStore('snapshots').put('indexeddb','backend-v1');tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);});
+      store.close();await db.initDB();`);
+  }
+  assert.equal(await evaluate('return window.__testDB.getStorageMode();'), backend);
+}
+const isEngine = path => path.includes('duckdb');
 const shellName = name => 'coffeeos-shell:' + base + ':' + manifests[name].id;
 
 try {
   const created = await request('/session', { capabilities: { alwaysMatch: { browserName: 'safari' } } });
   session = created.sessionId;
-  console.log('Offline production upgrade:', process.env.TEST_FIREFOX ? 'Firefox / OPFS' : 'Safari / IndexedDB', 'previous', process.env.TEST_PREVIOUS_REF);
+  console.log('Offline production upgrade:', process.env.TEST_FIREFOX ? 'Firefox' : 'Safari', '/', mode, 'previous', process.env.TEST_PREVIOUS_REF);
   await api('/timeouts', { script: 120_000, pageLoad: 45_000 });
   await api('/url', { url: base }); await ready();
-  const mode = await evaluate('return window.__testDB.getStorageMode();');
-  assert.equal(mode, process.env.TEST_FIREFOX ? 'opfs' : 'indexeddb');
+  // Safari 27.3 selects OPFS in automation; earlier versions used IndexedDB.
+  const defaultMode = await evaluate('return window.__testDB.getStorageMode();');
+  await useBackend(mode);
   const seeded = await evaluate(`const db=window.__testDB;
     const canvas=document.createElement('canvas');canvas.width=16;canvas.height=16;canvas.getContext('2d').fillRect(0,0,16,16);
     const bean=await db.addBean({name:'Before offline ☕',roast_date:'2025-01-02',freeze_date:null,photo_jpeg:canvas.toDataURL('image/jpeg')});
@@ -195,8 +231,11 @@ try {
     assert.deepEqual(imported.sessions,expected.sessions);expected=imported;
   }
   const cacheManifest = await evaluate(`const names=await caches.keys(),name=names.find(name=>name.endsWith('${manifests.candidate.id}'));const cache=await caches.open(name);return (await cache.keys()).map(r=>new URL(r.url).pathname);`);
-  assert.equal(cacheManifest.length, manifests.candidate.files.length + 1);
-  for (const file of manifests.candidate.files) assert.ok(cacheManifest.includes(prefix + file.path), file.path);
+  // Both tested browsers support Wasm exceptions, so the MVP engine is not prepared.
+  const required = manifests.candidate.files.filter(file => file.engine !== 'mvp');
+  assert.equal(required.length, manifests.candidate.files.length - 3);
+  assert.equal(cacheManifest.length, required.length + 1);
+  for (const file of required) assert.ok(cacheManifest.includes(prefix + file.path), file.path);
   console.log('PASS complete scoped production cache, same backend, old CSV/Parquet and exact populated upgrade records');
 
   offline = true;
@@ -263,14 +302,14 @@ try {
   console.log('PASS evicted shell files repair from matching bytes; a newer HTML build is rejected rather than mixed into the active shell');
 
   served = 'offline-next';
-  failedAsset = manifests['offline-next'].files.find(file => file.path.includes('.worker-')).path;
+  failedAsset = 'index.html';
   for (const kind of ['missing', 'corrupt', 'network']) {
     failedKind = kind;
     await evaluate('const reg=await navigator.serviceWorker.getRegistration();await reg.update();');
     const failed = await updateState();
     assert.ok(['redundant', 'none'].includes(failed.state), JSON.stringify(failed));
     assert.ok((await cacheKeys()).includes(shellName('candidate')));
-    assert.ok(!(await cacheKeys()).includes(shellName('offline-next')));
+    assert.equal(await shellReady('offline-next'), false, 'a partial candidate is never marked ready');
     assert.deepEqual(await state(), expected);
     offline = true; await coldLaunch(); assert.deepEqual(await state(), expected); offline = false;
     console.log('PASS', kind, 'update preserves the previous complete offline shell and exact records');
@@ -286,10 +325,13 @@ try {
   served = 'offline-next';
   await sync(`document.querySelector('#tab-bean-manager').click();document.querySelector('.add-bean-toggle').click();document.querySelector('#bean-name').value='Draft during update';`);
   const beforeUpdate = await sync('return window.__startupDocument;');
+  downloads.length = 0;
   await evaluate('const reg=await navigator.serviceWorker.getRegistration();await reg.update();');
   assert.equal((await updateState()).state, 'installed');
   assert.equal(await sync('return window.__startupDocument;'), beforeUpdate);
   assert.equal(await sync(`return document.querySelector('#bean-name').value;`), 'Draft during update');
+  assert.ok(downloads.includes('index.html'));
+  assert.deepEqual(downloads.filter(isEngine), [], 'an update reuses the unchanged engine');
   await coldLaunch();
   await wait(`document.querySelector('meta[name="offline-test-build"]')?.content==='next'`);
   await wait(`window.coffeeosOffline?.state==='ready'`);
@@ -318,16 +360,38 @@ try {
   await evaluate('await window.__testDB.closeDB();');
   await api('/url', { url: fresh }); await ready();
   await wait(`window.coffeeosOffline?.state==='ready'`);
-  assert.equal(await evaluate('return window.__testDB.getStorageMode();'), mode);
+  assert.equal(await evaluate('return window.__testDB.getStorageMode();'), defaultMode);
   const freshEmpty = await state();
   assert.deepEqual(freshEmpty.beans, []); assert.deepEqual(freshEmpty.sessions, []);
   await evaluate(`await window.__testDB.addBean({name:'Fresh offline install'});`);
   const freshExpected = await state();
   offline = true; await coldLaunch(fresh); assert.deepEqual(await state(), freshExpected);
   await coldLaunch(); assert.deepEqual(await state(), expected);
+  // Upgrade a populated collection from the released worker, which cached both
+  // engines, on another confirmed first-use origin.
+  offline = false; served = 'released';
+  const release = `http://127.0.0.1:${releaseServer.address().port}/CoffeeOS/`;
+  await evaluate('await window.__testDB.closeDB();');
+  await api('/url', { url: release }); await ready();
+  await wait(`window.coffeeosOffline?.state==='ready'`);
+  await useBackend(mode);
+  const releaseShell = name => 'coffeeos-shell:' + release + ':' + manifests[name].id;
+  await evaluate(`const db=window.__testDB,bean=await db.addBean({name:'Before faster updates ☕',roast_date:'2025-03-04',freeze_date:null});
+    await db.addBrewSession({bean_id:bean.id,dose_g:18.123456789,water_g:0,time_str:'',temp_c:null,grind_um:222.222222222,comment:'kept',yield_g:null,tds_pct:1.123456789,extraction_pct:null});`);
+  const releasedState = await state();
+  served = 'candidate'; downloads.length = 0;
+  await evaluate('const reg=await navigator.serviceWorker.getRegistration();await reg.update();');
+  assert.equal((await updateState()).state, 'installed');
+  assert.deepEqual(downloads.filter(isEngine), [], 'the released engine is reused');
+  assert.deepEqual(await state(), releasedState);
+  offline = true; await coldLaunch(release);
+  assert.deepEqual(await state(), releasedState);
+  assert.equal(await evaluate('return window.__testDB.getStorageMode();'), mode);
+  assert.deepEqual((await cacheKeys()).sort(), [releaseShell('candidate'), releaseShell('released')].sort());
+  console.log('PASS update from the released worker reuses its engine, keeps records and backend, and cold-launches offline');
   console.log('PASS first headerless online visit installs before storage opens, selects the expected backend and cold-launches offline; the other origin collection is untouched');
 } finally {
   offline = false;
   if (session) await api('', undefined, 'DELETE');
-  await new Promise(resolve => server.close(resolve));
+  await Promise.all([server, releaseServer].map(host => new Promise(resolve => host.close(resolve))));
 }

@@ -41,7 +41,7 @@ function offlineBuild(): Plugin {
   return {
     name: 'coffeeos-offline-build',
     apply: 'build',
-    async writeBundle(options) {
+    async writeBundle(options, bundle) {
       const directory = resolve(options.dir!);
       const paths: string[] = [];
       async function visit(folder: string): Promise<void> {
@@ -52,10 +52,22 @@ function offlineBuild(): Plugin {
         }
       }
       await visit(directory);
+      // Tag each DuckDB engine's files by source, since both Parquet extensions
+      // share a filename. The worker prepares only the engine its browser runs.
+      const engines = new Map<string, string>();
+      for (const output of Object.values(bundle)) {
+        if (output.type !== 'asset') continue;
+        const engine = output.originalFileNames.map(name => /duckdb(?:-browser)?[-/](eh|mvp)[./]/.exec(name)?.[1]).find(Boolean);
+        if (engine) engines.set(output.fileName, engine);
+      }
+      for (const engine of ['eh', 'mvp']) {
+        const count = [...engines.values()].filter(value => value === engine).length;
+        if (count !== 3) throw new Error(`Expected 3 DuckDB ${engine} files for offline use, found ${count}`);
+      }
       const files = [];
       for (const path of paths.sort()) {
         const bytes = await readFile(resolve(directory, path));
-        files.push({ path, hash: createHash('sha256').update(bytes).digest('hex') });
+        files.push({ path, hash: createHash('sha256').update(bytes).digest('hex'), size: bytes.length, engine: engines.get(path) });
       }
       const id = createHash('sha256').update(JSON.stringify(files)).digest('hex');
       const workerPath = resolve(directory, 'coi-serviceworker.js');

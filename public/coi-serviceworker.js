@@ -8,37 +8,102 @@ if (typeof window === 'undefined') {
     const cacheName = offlineBuild && cachePrefix + offlineBuild.id;
     const readyURL = new URL('.offline-ready', scope).href;
     const fileURLs = new Map(offlineBuild?.files.map(file => [new URL(file.path, scope).href, file]));
+    // The build ships two DuckDB engines, but a browser only ever loads one. Use
+    // DuckDB's own selectBundle probe so the other engine is never downloaded here.
+    const engine = typeof WebAssembly === 'object' && WebAssembly.validate(new Uint8Array(
+        [0,97,115,109,1,0,0,0,1,4,1,96,0,0,3,2,1,0,10,8,1,6,0,6,64,25,11,11])) ? 'eh' : 'mvp';
+    const required = offlineBuild?.files.filter(file => !file.engine || file.engine === engine) ?? [];
+    const parallelDownloads = 4;
+    const stallTimeout = 60000;
     const digest = async bytes => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), byte => byte.toString(16).padStart(2, '0')).join('');
-    async function download(file) {
-        const url = new URL(file.path, scope).href;
-        const response = await fetch(new Request(url, { cache: 'reload', credentials: 'same-origin', signal: AbortSignal.timeout(60000) }));
-        if (!response.ok || response.redirected) throw new Error('Offline download failed: ' + file.path);
-        const bytes = await response.arrayBuffer();
+    async function matchesBuild(file, bytes) {
         const checked = file.path === 'coi-serviceworker.js'
             ? new TextEncoder().encode(new TextDecoder().decode(bytes).replace(
                 'const offlineBuild = ' + JSON.stringify(offlineBuild) + ';', 'const offlineBuild = null;'))
             : bytes;
-        if (await digest(checked) !== file.hash) throw new Error('Offline download does not match this build: ' + file.path);
-        return new Response(bytes, { status: response.status, headers: response.headers });
+        return await digest(checked) === file.hash;
+    }
+    async function isComplete(cache) {
+        const keys = new Set((await cache.keys()).map(request => request.url));
+        return await (await cache.match(readyURL))?.text() === offlineBuild.id && required.every(file => keys.has(new URL(file.path, scope).href));
+    }
+    async function download(file) {
+        // Abort only when nothing arrives for a while. A slow connection that keeps
+        // delivering bytes may take as long as a large engine file needs.
+        const controller = new AbortController();
+        let timer;
+        const progress = () => {
+            clearTimeout(timer);
+            timer = setTimeout(() => controller.abort(new DOMException('Offline download stalled: ' + file.path, 'TimeoutError')), stallTimeout);
+        };
+        progress();
+        try {
+            const response = await fetch(new Request(new URL(file.path, scope).href, { cache: 'reload', credentials: 'same-origin', signal: controller.signal }));
+            if (!response.ok || response.redirected) throw new Error('Offline download failed: ' + file.path);
+            // The manifest size avoids buffering a large engine twice. It is only a
+            // hint: the hash decides, and this script grows by its own manifest.
+            let buffer = new Uint8Array(file.size ?? 0);
+            let length = 0;
+            const reader = response.body.getReader();
+            for (let part; !(part = await reader.read()).done;) {
+                progress();
+                if (length + part.value.length > buffer.length) {
+                    const grown = new Uint8Array(Math.max(buffer.length * 2, length + part.value.length));
+                    grown.set(buffer.subarray(0, length));
+                    buffer = grown;
+                }
+                buffer.set(part.value, length);
+                length += part.value.length;
+            }
+            const bytes = buffer.subarray(0, length);
+            if (!await matchesBuild(file, bytes)) throw new Error('Offline download does not match this build: ' + file.path);
+            return new Response(bytes, { status: response.status, headers: response.headers });
+        } finally { clearTimeout(timer); }
+    }
+    // Reuse only bytes that match this build's hash, whichever shell holds them.
+    async function findSaved(file, shells) {
+        for (const shell of shells) {
+            try {
+                const response = await shell.match(new URL(file.path, scope).href);
+                if (!response) continue;
+                const bytes = await response.arrayBuffer();
+                if (await matchesBuild(file, bytes)) return { shell, response: new Response(bytes, { status: response.status, headers: response.headers }) };
+            } catch (error) { console.warn('A saved offline file could not be reused.', error); }
+        }
+        return null;
     }
     async function prepareOffline() {
         const cache = await caches.open(cacheName);
-        const keys = new Set((await cache.keys()).map(request => request.url));
-        if (await (await cache.match(readyURL))?.text() === offlineBuild.id && offlineBuild.files.every(file => keys.has(new URL(file.path, scope).href))) return;
-        try {
-            // Sequential writes bound peak buffering to one asset. Never populate
-            // an active build's cache from arbitrary runtime/network requests.
-            for (const file of offlineBuild.files) {
+        if (await isComplete(cache)) return;
+        const shells = [cache];
+        for (const name of await caches.keys()) if (name.startsWith(cachePrefix) && name !== cacheName) shells.push(await caches.open(name));
+        // Start the large engine first; small files fill the remaining slots. Never
+        // populate a build's cache from arbitrary runtime/network requests.
+        const queue = [...required].sort((a, b) => b.size - a.size);
+        const copied = [];
+        const failures = [];
+        async function prepareFiles() {
+            for (let file; !failures.length && (file = queue.shift());) {
                 const url = new URL(file.path, scope).href;
-                await cache.put(url, await download(file));
+                try {
+                    const saved = await findSaved(file, shells);
+                    if (saved?.shell === cache) continue;
+                    if (saved) copied.push(url);
+                    await cache.put(url, saved?.response ?? await download(file));
+                } catch (error) { failures.push(error); }
             }
-            await cache.put(readyURL, new Response(offlineBuild.id));
-        } catch (error) {
-            // This is only the failed candidate's static-asset cache. Database,
-            // snapshots, backend metadata and previous builds remain untouched.
-            await caches.delete(cacheName);
-            throw error;
         }
+        await Promise.all(Array.from({ length: parallelDownloads }, prepareFiles));
+        if (failures.length) {
+            // Without the ready marker this candidate can never activate. Keep its
+            // verified downloads for the next attempt, but not second copies of
+            // files another shell still holds. Return all space when storage is full.
+            // Database, snapshots, metadata and previous builds remain untouched.
+            if (failures.some(error => error?.name === 'QuotaExceededError')) await caches.delete(cacheName);
+            else for (const url of copied) await cache.delete(url);
+            throw failures[0];
+        }
+        await cache.put(readyURL, new Response(offlineBuild.id));
     }
     self.addEventListener("install", event => {
         if (offlineBuild) event.waitUntil(prepareOffline());
@@ -67,9 +132,7 @@ if (typeof window === 'undefined') {
             ev.waitUntil((async () => {
                 let ready = false;
                 if (offlineBuild && await caches.has(cacheName)) {
-                    const cache = await caches.open(cacheName);
-                    const keys = new Set((await cache.keys()).map(request => request.url));
-                    ready = await (await cache.match(readyURL))?.text() === offlineBuild.id && offlineBuild.files.every(file => keys.has(new URL(file.path, scope).href));
+                    ready = await isComplete(await caches.open(cacheName));
                 }
                 ev.ports[0]?.postMessage({ ready, build: offlineBuild?.id ?? null });
             })());

@@ -4016,3 +4016,78 @@ Verification — 2026-11-29 (implementer self-check; independent recheck pending
   the schema commit (Stage 54 behavior) still leaves a pre-WebP release unable to
   open the upgraded schema; `ORDER BY created_at` likewise binds to its
   millisecond alias, so sub-millisecond creation ties fall back to `id`.
+
+## Stage 73: Faster First Launch and Smaller App Updates
+
+- [x] **Status:** Complete locally 2026-12-30; focused Firefox and Safari checks passed.
+  Independent review, the full suite, physical devices and deployment remain.
+
+### Goal
+
+Shorten the wait before CoffeeOS first opens and stop updates from downloading
+files that did not change, while keeping Stage 52's verified, complete offline shell.
+
+### Cause
+
+On a host without isolation headers the first launch opens only after the offline
+worker has installed. That worker downloaded every build file one at a time,
+including DuckDB's MVP engine, which no browser that selects EH ever loads. Each
+deployment repeated the whole download. A 60-second limit per file also made the
+engine impossible to finish below roughly 1.1-1.3 Mbps, and each failure deleted
+all progress. The app then opened without isolation and recorded the IndexedDB
+backend for that collection permanently.
+
+### Tasks
+
+1. [x] Tag both DuckDB engines in the build manifest, and fail the build unless each
+   has its three files. The worker prepares only the engine DuckDB's own feature
+   probe selects; the other stays available online, checked by hash.
+2. [x] Reuse files from this scope's saved shells when their bytes match the new
+   build's SHA-256; download the rest.
+3. [x] Download up to four files at once, largest first.
+4. [x] Limit silence (60 s without data), not total download time. Keep verified files
+   of a failed candidate for the next attempt, without second copies of files another
+   shell holds. Full storage still releases the whole candidate.
+5. [x] Add maintained regressions and update user and test guidance.
+
+This changes one Stage 52 detail: a failed candidate may keep its verified files.
+It has no ready marker, cannot activate, and is removed when a later build activates.
+
+### Acceptance Criteria (Stage 73 Gate)
+
+- A first launch downloads one engine. The app opens offline afterwards with its
+  records, on both storage backends.
+- An update with an unchanged engine requests no engine file, including an update
+  from the released `3aab895` worker. Records, backend and drafts are preserved.
+- Missing, corrupt, interrupted, stalled or quota-failed downloads never mark or
+  activate a partial shell, and leave the previous shell and records intact.
+- A download that keeps delivering data is not cut off by total duration.
+- A browser without Wasm exceptions still prepares a complete MVP shell.
+- Storage names, schemas, backup formats, dependencies and origin are unchanged.
+
+### Verification — 2026-12-30
+
+- `uv run npm run build`, `test:inventory` and `test:harness` (11/11) passed.
+  `tests/offline-worker.test.mjs` passed 9/9, including a check that the engine probe
+  equals the installed DuckDB runtime's.
+- Headless Firefox/OPFS `offline-firefox` and `isolation-firefox` passed in
+  `.cache/test-runs/2026-12-30T11-45-34.146Z-74186`.
+- Before/after timing in headless Firefox on an Apple M2, against a local server with
+  gzip, no isolation headers and simulated limits. Time until the brew list shows:
+  22.1 s to 9.4-9.7 s at 10 Mbps/80 ms, and 6.5-7.6 s to 3.1-3.7 s at 50 Mbps/40 ms.
+  First download: 19.7 MB to 9.6 MB. Update after an HTML-only change: 19.6 MB to
+  0.02 MB. These are one to three runs per setting, not device benchmarks.
+- Safari 27.3.1: `server-contracts` and `isolation-safari` passed in
+  `.cache/test-runs/2026-12-30T11-47-21.447Z-75335`. `offline-safari` failed there
+  before serving the candidate: it expected IndexedDB, but Safari now selected OPFS.
+  Safari 27.3.1 was installed on 2026-12-23; the last passing run (2026-11-29)
+  preceded it. The suite now moves its empty first-use collection to IndexedDB, and
+  the new `offline-opfs-safari` covers OPFS. Both passed in
+  `.cache/test-runs/2026-12-30T11-48-59.650Z-76821`; `offline-firefox` passed again in
+  `.cache/test-runs/2026-12-30T11-48-24.933Z-76363`.
+- Not changed: `tests/current-build-browser.mjs` and `tests/bean-upgrade.mjs` still
+  assume Safari selects IndexedDB, so their Safari suites are expected to fail on
+  27.3.1. They were not run here.
+- Unverified: physical iPhone/iPad, Home Screen, actual slow or full devices, Safari
+  timing and the deployed host. The MVP selection is covered in Node only. A first
+  install that fails outright still opens on IndexedDB and stays there, as before.

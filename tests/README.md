@@ -46,7 +46,7 @@ override executable locations. The runner does not change the normal browser pro
 | Historical archive, ZIP/Parquet schemas, microseconds, binary64, nulls, photos, Python DEFLATE and malformed archives, candidate round trips | Python/PyArrow plus both browser backup suites |
 | Mocked Drive adapter, authorization, restore/revision races, content fingerprints, diagnostics, removed recovery UI | Both browsers/backends |
 | Production helper isolation/worker update, repository subpath startup/ownership; Safari navigation, writes and reload via built UI | Both browsers |
-| Populated build replacement, exact records, old CSV/Parquet imports, failed upgrades/rollback, locks, editing/deletion | Both browsers; schema-v1, pre-WebP, pre-archive and previous committed `HEAD` |
+| Populated build replacement, exact records, old CSV/Parquet imports, failed upgrades/rollback, locks, editing/deletion | Both browsers; schema-v1, pre-WebP, pre-archive, released pre-edit-time and previous committed `HEAD` |
 | Real offline worker, cold startup, failed/corrupt/quota update, disconnected writes/backups | Both browsers; pinned pre-offline and released-worker baselines |
 | Offline worker engine selection, parallel/stalled/resumed downloads, reuse and cleanup | Local Node with in-memory caches |
 | MVP IndexedDB fallback; dedicated reduced-motion swipe regressions | Opt-in Firefox; reduced-motion checks use a separate profile and no old build |
@@ -56,7 +56,8 @@ override executable locations. The runner does not change the normal browser pro
 `tests/suites.mjs` defines the runnable entry points and variants. Legacy upgrade
 revision `2ccf66cbf840e9455d54f8b31d57b4df944e3bf6`, pre-WebP revision
 `3046c70175be042f50d15facda44a4c9191b95f9`, pre-archive revision
-`1c1bfccc2a8de4e7a49a9b9669e5dd0a8971df2e`, recent `HEAD`, and pre-offline
+`1c1bfccc2a8de4e7a49a9b9669e5dd0a8971df2e`, released pre-edit-time
+`3aab8951389db09f99f15ef59760f37aae226622`, recent `HEAD`, and pre-offline
 revision `6ec3ef8` are deliberate baselines. Keep these Git objects in the checkout;
 missing history/dependency installations must fail visibly. If a change spans
 several commits, add the applicable released baseline before handoff. Previous
@@ -72,13 +73,14 @@ history and worker helpers run only in the current-production owner:
 
 | Entry point | Responsibility |
 | --- | --- |
-| `upgrade-{legacy,jpeg,archive,recent}-<browser>` | Same-profile/origin migration, exact fields/photos/recoveries and fingerprints, old CSV/Parquet and archive round trips, failed migration/open preservation, ownership lock and short edit/write/delete/reload |
+| `upgrade-{legacy,jpeg,archive,edit-time,recent}-<browser>` | Same-profile/origin migration, exact fields/photos/recoveries and fingerprints, old CSV/Parquet and archive round trips, failed migration/open preservation, ownership lock and short edit/write/delete/reload |
 | `review-<browser>` | Current production `/CoffeeOS/` fixture: startup/worker failures and durable bytes, reopening after leaving the page and returning with Back, bean/session gestures/edit/delete/rollback, UI remediation (new-session bean, chart boundaries, edit focus/feedback, draft retention), session bean filtering and refresh, backup UI/recovery, legacy text, transaction faults, history scale and runtime-worker recovery |
 | `photos-<browser>` | Current production fixture: WebP migration rollback/retry and once-only conversion, undecodable photos, interrupted first launch (OPFS), photo compression and full photo workflows |
+| `merge-<browser>` | Current production fixture: both import choices for every edit-time and photo case through archives, CSV, Parquet, combined files and the Drive review, old formats, edit-time stamping, recovery copies and outdated previews |
 | `drive-<browser>` | Mocked Drive transfers, content/revision races, restore and recovery-view regressions, once per selected browser |
 | `motion-firefox` | Only swipe assertions with native reduced-motion preference; explicitly select Firefox |
 | `offline-<browser>` | Real generated production worker and disconnected cold startup/update/write/backup compatibility; Safari on IndexedDB, Firefox on OPFS |
-| `{review,photos,upgrade-*,offline}-opfs-safari` | The same matrices on OPFS, which Safari 27.3 and later select for a new collection; the default Safari suites keep IndexedDB |
+| `{review,photos,merge,upgrade-*,offline}-opfs-safari` | The same matrices on OPFS, which Safari 27.3 and later select for a new collection; the default Safari suites keep IndexedDB |
 
 Current production fixtures add automation-only hooks under `.cache/`; none ship
 in `dist/`. Their isolation-only worker supports injected network/startup faults.
@@ -115,7 +117,7 @@ it writes ignored logs/summary and leaves `TESTS.md` unchanged. Existing
 `test:safari`, `test:photos`, etc. remain available for focused development.
 Photo/review checks build and serve their own current-production fixture on port
 5175; other direct commands still need their documented servers/endpoints.
-Browser-generated example archives now go to `.cache/backups/example-v5.coffeeos`, never tracked `docs/fixtures/`.
+Browser-generated example archives now go to `.cache/backups/example-v6.coffeeos`, never tracked `docs/fixtures/`.
 Managed runs set `TEST_BACKUP_DIR` to their unique artifact directory, preventing
 stale optional Python/round-trip fixtures from contaminating another run.
 

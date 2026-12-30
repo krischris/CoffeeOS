@@ -11,9 +11,12 @@ Artifacts are under `.cache/worktrees/ui/.cache/test-runs/`.
   (editing, deletion, UI fixes, archiving, backups, worker recovery) have no complete
   result on Safari/OPFS.
   Reproduce with Safari in front and no other input: `uv run npm test -- --only review-opfs-safari`
-- **NOT RERUN offline-safari, offline-opfs-safari**: both timed out at the last step, where
-  Safari leaves an interrupted update pending. That step now accepts this, but the new Safari
-  branch has never run. Check which PASS line appears.
+- **FAILED offline-safari, offline-opfs-safari** (`2026-12-30T15-11-05.615Z-42462` under
+  `.cache/worktrees/ui/.cache/test-runs/`): 12 checks passed in each. The last step, an
+  update interrupted by closing the last window, opened the app offline and then waited for
+  the status `ready`, which stays `preparing` while Safari holds that update. The test no
+  longer waits for it, but the corrected step has not run in Safari, so the exact records
+  after such an interruption are unconfirmed there.
   Reproduce: `uv run npm test -- --only offline-safari,offline-opfs-safari`
 - **NOT RUN tests/page-return-checks.mjs in Safari at `2e626bd`**: the version at `c79bd75`
   passed on IndexedDB. The new "starting" case needs `restored: true` in its log to prove

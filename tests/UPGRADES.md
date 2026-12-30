@@ -24,9 +24,10 @@ separate old/candidate installations. Do not bypass that check.
 The maintained matrix also pins pre-WebP revision
 `3046c70175be042f50d15facda44a4c9191b95f9` (`upgrade-jpeg-safari` and
 `upgrade-jpeg-firefox`), pre-archive schema-v3 revision
-`1c1bfccc2a8de4e7a49a9b9669e5dd0a8971df2e` (`upgrade-archive-<browser>`) and
-selects `HEAD` for recent-build upgrades. `HEAD` can already contain the newest
-schema, so it never stands in for a pinned migration baseline. Fixture
+`1c1bfccc2a8de4e7a49a9b9669e5dd0a8971df2e` (`upgrade-archive-<browser>`), the released
+schema-v4 revision `3aab8951389db09f99f15ef59760f37aae226622`
+(`upgrade-edit-time-<browser>`) and selects `HEAD` for recent-build upgrades.
+`HEAD` can already contain the newest schema, so it never stands in for a pinned migration baseline. Fixture
 setup uses each previous build's public APIs: schema-v1 has no photo/recovery
 support, historical whitespace/damaged-photo imports use explicit preservation
 options, and overwriting a valid archive creates the prior immutable recovery.
@@ -89,6 +90,14 @@ persists across reload. Where the previous export has photo columns, the
 recovery copy's content hash equals it; a previous build that already has
 `archived_at` (such as a later `HEAD`) must create no archive recovery copy.
 
+Stage 80 introduces schema v5: nullable `updated_at` in both tables (NULL = unknown).
+It extends the same procedure with `schema-v4-before-edit-time`. Every baseline without
+edit times injects that copy's failure and, on OPFS, a failure after the last ALTER and
+a closure before the checkpoint. Upgraded records must have no known edit time. Old
+CSV/Parquet exports are imported twice: by default they change nothing, and with
+"Override with backup" they show their photos again. Merge rules themselves belong to
+`merge-<browser>`.
+
 Metadata access is now required before opening any dataset. Older empty
 IndexedDB installs that have a backend marker but no snapshot are conservatively
 reported as missing storage: absence cannot distinguish an unused collection
@@ -114,9 +123,9 @@ Focused archive checks: with Vite/Safari driver running,
 `uv run npm run test:backups`. For OPFS use
 `TEST_FIREFOX=1 uv run npm run test:backups` with the isolated Firefox endpoint.
 `uv run python tests/backup-interoperability.py` requires PyArrow in the local
-`.venv` and independently verifies the tracked `docs/fixtures/example-v5.coffeeos`
-(it also accepts the format 4 example given as its argument).
-Browser runs write candidate examples to `.cache/backups/example-v5.coffeeos`;
+`.venv` and independently verifies the tracked `docs/fixtures/example-v6.coffeeos`
+(it also accepts the format 4 and 5 examples given as its argument).
+Browser runs write candidate examples to `.cache/backups/example-v6.coffeeos`;
 pass that path as the Python command's argument to verify the generated example.
 It also creates a Python DEFLATE repack and malformed Parquet fixtures in
 `.cache/backups`; the next browser run verifies these optional generated fixtures.

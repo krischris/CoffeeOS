@@ -1,4 +1,4 @@
-# CoffeeOS backup formats 1–5
+# CoffeeOS backup formats 1–6
 
 This is the normative archive and logical data schema contract. The generated
 [example-v1.coffeeos](fixtures/example-v1.coffeeos) includes three beans (one with
@@ -38,8 +38,8 @@ limits are deliberately narrowed by this reader. The distributed license is
 | Property | Type and rule |
 | --- | --- |
 | `format` | String, exactly `coffeeos-backup` |
-| `format_version` | Integer: 1 for historical healthy archives, 2 for legacy photos, 3 for legacy text, 4 for WebP-capable archives, 5 for archives with archived beans (contracts below) |
-| `data_schema_version` | Integer: 1 for formats 1–3, 2 for format 4, 3 for format 5; independent of internal database schema |
+| `format_version` | Integer: 1 for historical healthy archives, 2 for legacy photos, 3 for legacy text, 4 for WebP-capable archives, 5 for archives with archived beans, 6 for archives with edit times (contracts below) |
+| `data_schema_version` | Integer: 1 for formats 1–3, 2 for format 4, 3 for format 5, 4 for format 6; independent of internal database schema |
 | `backup_id` | UUID with standard hyphens, RFC variant and version 1–8; identifies this export, never database or record identity |
 | `exported_at` | UTC ISO 8601 `YYYY-MM-DDTHH:mm:ss[.fraction]Z`, 1–6 fractional digits when present, valid calendar date/time |
 | `producer` | Object: `name` exactly `CoffeeOS`, `version` nonblank string, informational |
@@ -74,8 +74,8 @@ encryption. Opening it requires no account, password or network service.
 ## Logical tables and Parquet representation
 
 The ordered schema 1 columns (formats 1–3) are below. Format 4/schema 2 appends
-`beans.photo_webp`, and format 5/schema 3 then appends `beans.archived_at`, as
-specified in the format 4 and format 5 contracts at the end.
+`beans.photo_webp`, format 5/schema 3 then appends `beans.archived_at`, and format
+6/schema 4 appends `updated_at` to both tables, as specified in the contracts at the end.
 
 | Table | Column | `logical_type` | `nullable` | `unit` |
 | --- | --- | --- | --- | --- |
@@ -190,11 +190,11 @@ aggregate peak around 1.3 GiB; shared/native memory is included, so this is not
 a JavaScript heap measurement or proof of physical iPhone safety. Parquet decoding
 has its own working memory in DuckDB beyond the archive buffers.
 
-Selection validates and previews date, producer, counts, and new/updated/unchanged
-records. Cancel makes no live changes. Confirmation merges by ID, updates differing
-matches, and retains records absent from the backup. **Even an older backup can
-overwrite matching records.** This is not replacement restore. A changed local
-collection refreshes the preview and requires a second confirmation. Both tables
+Selection validates and previews date, producer, counts, and how many records will be
+added, updated, kept as on this device, or are unchanged. Cancel makes no live changes.
+Confirmation merges by ID under [the merge rule](#merge-rule) and the choice shown with the
+counts, and retains records absent from the backup. This is not replacement restore. A
+changed local collection refreshes the preview and requires a second confirmation. Both tables
 apply in one transaction through the existing durable snapshot path. For the
 IndexedDB backend, the snapshot transaction stays open until SQL COMMIT resolves,
 so a failed SQL commit cannot publish a candidate snapshot. An IndexedDB abort
@@ -206,8 +206,8 @@ and save a backup before closing the tab in that case.
 
 ## Additive import recovery storage
 
-Before an archive merge overwrites any existing record, CoffeeOS captures both
-live Parquet tables and counts, then atomically **adds** an IndexedDB record in
+Before an archive merge overwrites any existing record, and before an override of any
+file type changes anything, CoffeeOS captures both live Parquet tables and counts, then atomically **adds** an IndexedDB record in
 the existing `coffeos-snapshots` database (version 1), `snapshots` object store:
 
 - key: `import-recovery-v1:<random UUID>`
@@ -232,9 +232,10 @@ rollback is provided.
 ## Historical formats
 
 The collapsed **Import an older backup** retains combined or separate CSV/Parquet
-imports, including mixed formats, optional historical photo fields, and partial
-imports. Absent historical photo or `archived_at` columns keep the existing
-values; explicit null photos and explicit null `archived_at` remain meaningful. Unquoted CSV `\N` means NULL; quoted `""` and `"\N"`
+imports, including mixed formats, optional historical fields, and partial imports.
+[The merge rule](#merge-rule) decides about records that already exist. Absent photo or
+`archived_at` columns keep the existing values; explicit null photos and explicit null
+`archived_at` remain meaningful. Unquoted CSV `\N` means NULL; quoted `""` and `"\N"`
 retain empty strings and the literal marker. New archives never contain CSV.
 
 ## Read outside CoffeeOS
@@ -364,8 +365,8 @@ metadata triggers validated content comparison, never an assumed match.
 [example-v5.coffeeos](fixtures/example-v5.coffeeos) archives its bean without
 sessions; the format 1 and format 4 examples remain unchanged.
 
-New database snapshots use format 5 and `data_schema_version: 3`. Format 5 keeps
-format 4's encoding contract exactly: `photo_encoding: "jpeg-webp-v1"` is
+Format 5 uses `data_schema_version: 3`. Current snapshots use format 6 below. Format 5
+keeps format 4's encoding contract exactly: `photo_encoding: "jpeg-webp-v1"` is
 required, and `legacy_photo_encoding` and `text_encoding` are declared
 independently when needed. Schema 3 keeps every schema 2 column, with its name,
 type, unit, ordering and meaning, and appends one nullable column to `beans`:
@@ -386,7 +387,8 @@ without the column still package as formats 1–4 without rewriting their bytes.
 or a historical CSV/Parquet file without `archived_at` neither compares nor
 writes it: matching beans keep their local archived state and new beans arrive
 active. Previews count such beans as unchanged when every other field matches.
-A file with the column applies its values, including NULL, like any other field.
+A file with the column compares and applies its values, including NULL, like any
+other field under [the merge rule](#merge-rule).
 Separate-table CSV/Parquet exports gain `archived_at`; the combined file gains
 `bean_archived_at` after `bean_photo_webp`. Both are optional on import.
 Explicitly confirmed **replacement** restores exactly the archive's contents, so
@@ -415,3 +417,71 @@ archived, `coffeeos-content-v3` includes `archived_at` (and `photo_webp` when an
 WebP is present), using the existing ordering, 256-row blocks, microsecond
 timestamps and IEEE-754 bit encoding. Drive publishes and verifies it under the
 additive `contentSha256V3` property; existing files and properties stay intact.
+
+## Format 6: edit times and additive schema 4
+
+[example-v6.coffeeos](fixtures/example-v6.coffeeos) holds records with known and unknown
+edit times; the earlier examples remain unchanged.
+
+New database snapshots use format 6 and `data_schema_version: 4`. Format 6 keeps format 5's
+encoding contract exactly. Schema 4 keeps every schema 3 column and appends one nullable
+column to **both** tables: `updated_at`, logical type `timestamp_us_utc`, no unit. It is the
+UTC instant of the user's last edit, stored like `created_at` and validated to years
+0001–9999. NULL means unknown. Staging also accepts the older nested shapes; the two tables
+must belong to the same schema, and it must match the manifest. Older readers reject format 6.
+Retained recoveries without the column still package as formats 1–5.
+
+Adding or editing a record sets `updated_at` in the same transaction, and so does archiving
+or unarchiving a bean. Photo conversion, other automatic work and a save that changes nothing
+do not. A new value is the device time, or one microsecond after the record's previous value
+if that is later. It never passes the last valid instant of year 9999, so its backup stays
+importable.
+
+Separate-table CSV/Parquet exports gain `updated_at`; the combined file gains
+`bean_updated_at` after `bean_archived_at` and the session's `updated_at` at the end. All are
+optional on import. To import values changed outside CoffeeOS, set a later `updated_at` or
+choose **Override with backup**.
+
+Internal database schema v5 adds both columns while accepting existing v1–v4 storage. It
+follows format 5's upgrade procedure: `schema-v4-before-edit-time` retains an immutable copy
+of the original tables, every pending copy is stored before the first `ALTER`, and all
+missing columns of both tables are added in one transaction with a checkpoint directly after
+it. Existing records keep an unknown edit time. Storage identities are unchanged.
+
+Content hashes keep omitting optional all-null columns, so upgrading alone keeps the
+fingerprint and uploads no new Drive backup. Once any record has a known edit time,
+`coffeeos-content-v4` includes `updated_at` of each table that has one, together with the
+other optional columns in use. Drive publishes it under the additive `contentSha256V4`
+property.
+
+### Merge rule
+
+One definition (`planMerge` in `src/db.ts`) decides for previews, for the check that a preview
+is still current, and for merges of archives, CSV, Parquet, combined files and Drive backups.
+Beans and sessions are decided separately, each whole record at once. With **Keep latest
+changes**, the default:
+
+| This device's edit time | Backup's edit time | Result where the records differ |
+| --- | --- | --- |
+| known | known | The later one wins. If equal, this device's record stays. |
+| known | unknown | This device's record stays. |
+| unknown | known | The backup's record wins. |
+| unknown | unknown | This device's record stays. A bean here without any photo takes the backup's usable photo. |
+
+A usable photo is a WebP, or a JPEG that passes the checks for new photos. If all compared
+fields match, the record is unchanged and keeps the later known edit time. A file without the
+column has unknown edit times.
+
+**Override with backup** takes the backup's version of every differing record, even an older
+one. The record then counts as edited at that moment, so a later merge does not undo the
+decision. Both photo columns describe one photo: if a file has either, a bean without a photo
+in it loses its photo, and a JPEG from before WebP replaces the current WebP. Other fields the
+file has no column for stay, such as archived state, and photos for a file without any photo
+column.
+
+With either choice, records that exist only in the backup are added with their own edit time,
+and records that exist only on this device stay. Repeating a merge changes nothing. An
+archive or Drive merge that overwrites anything keeps an immutable recovery copy first, and an
+override keeps one before any change, for every file type. If the copy cannot be saved,
+nothing is imported. **Replacement** ignores the rule and restores exactly what the backup
+holds, edit times included.

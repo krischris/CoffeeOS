@@ -24,9 +24,11 @@ added to your Home Screen.
    tap it again to clear the filter. You can edit past sessions as you refine your notes.
    Sessions of archived beans appear only in that bean's history in Bean Manager.
 4. **Keep a backup** from the IO tab. Save or share a single `.coffeeos` file with
-   your beans (including archived ones), sessions, and photos. Review a backup before importing; matching
-   records are updated and unrelated records stay. Older CSV and Parquet backups
-   can still be imported.
+   your beans (including archived ones), sessions, and photos. Review a backup before importing. Where your
+   device and the backup differ, choose **Keep latest changes** (the version edited
+   last stays) or **Override with backup** (the backup wins, and newer changes and
+   photos on this device can be lost). Unrelated records stay either way. Older CSV
+   and Parquet backups can still be imported.
 
 ## Your data and privacy
 
@@ -69,8 +71,13 @@ Bean photos are prepared on the device as WebP at or below 100 kB. On the first
 upgrade, existing readable JPEG photos convert automatically after CoffeeOS saves
 a downloadable recovery under IO. Later launches keep the converted bytes.
 Historical damaged photo bytes remain preserved with an IO notice, and old
-JPEG backups remain importable. New backups record which beans are archived and
-require a CoffeeOS version with archived beans (backup format 5); keep your
-original backups when updating. Restoring an older backup never un-archives your
+JPEG backups remain importable. New backups record which beans are archived; keep
+your original backups when updating. Importing an older backup never un-archives your
 beans; replacing your collection with one restores it exactly as it was saved.
 
+CoffeeOS remembers when you last edited each bean and brew session, so an import can
+keep the latest version. It cannot know this for records from before this feature or in
+older backups: if only one version has a known edit time, that one is kept, and if
+neither has, your device's version stays. A bean without a photo then still takes the
+backup's photo. New backups include edit times and need a CoffeeOS version that supports
+backup format 6.

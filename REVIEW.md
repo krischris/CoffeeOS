@@ -25,7 +25,7 @@ is archived as [REV-20261129-01](docs/reviews/REV-20261129-01.md).
 | REV-20261230-01-F1 | P1 | An upgrade interrupted before its checkpoint leaves the OPFS collection unopenable | Implemented, `fe9226e` |
 | REV-20261230-01-F2 | P2 | One undecodable JPEG blocks every start and adds a recovery copy each time | Implemented, `fe9226e` |
 | REV-20261230-01-F3 | P2 | Closing the tab during the first launch can lock a new user out | Implemented, `fe9226e` |
-| REV-20261230-01-F4 | P3 | Merging a pre-WebP backup stores its photo where the app never shows it | **Open**, needs a user decision |
+| REV-20261230-01-F4 | P3 | Merging a pre-WebP backup stores its photo where the app never shows it | Implemented, Stage 80 |
 | REV-20261230-01-F5 | P3 | Beans created within one millisecond sort by ID | Implemented, `fe9226e` |
 | REV-20261230-02-F1 | P2 | Drive backups that take over 60 s to download can never be restored | Implemented, `0f4ed69` |
 | REV-20261230-02-F2 | P2 | Offline installs and updates fail on slow connections | Implemented, `4b9a198` |
@@ -42,9 +42,9 @@ is archived as [REV-20261129-01](docs/reviews/REV-20261129-01.md).
 | REV-20261230-03-F6 | P3 | Saving an edit shows no confirmation or drops focus | Implemented, `29742bb` |
 | REV-20261230-03-F7 | P3 | The "all beans archived" prompt discards the draft it says is kept | Implemented, `29742bb` |
 
-**Decision needed for REV-20261230-01-F4:** should an old backup's JPEG replace the
-current WebP photo when a merge overwrites a bean? Today both are stored and the WebP
-stays on screen, which `tests/bean-upgrade.mjs` asserts deliberately.
+**Decision for REV-20261230-01-F4** (user, 2026-12-30): the version edited last wins, and
+the user can choose to let the backup win instead. See the ticket
+[latest-edit-wins](docs/tickets/latest-edit-wins.md).
 
 ## Investigations and limitations
 
@@ -120,6 +120,19 @@ Remaining gaps:
 - If the last Safari window closes while an update downloads, that update stays pending until
   a newer build is deployed. The active build keeps working. The `3aab895` worker does the same.
 - Physical iPhone/iPad, the deployed host and live Google are unverified.
+
+### 2026-12-30, the latest edit wins (Claude Opus 5.6, implementer self-check)
+
+[Ticket](docs/tickets/latest-edit-wins.md), Stage 80 in [PLAN.md](PLAN.md), branch
+`feat/latest-edit-wins`, commit `b898629` and the commits after it.
+
+- **REV-20261230-01-F4: implemented; awaiting reviewer recheck.** A merge no longer stores a
+  photo the app does not show. By default an old backup only gives its photo to a bean that
+  has none; an override replaces the current photo with the backup's. This changes the rule
+  in [src/db.ts](src/db.ts) (`planMerge`, `applyMerge`). Coverage: `tests/merge-checks.mjs`,
+  run by `merge-<browser>`, and `tests/bean-upgrade.mjs`. A JPEG that an earlier merge
+  already stored behind a WebP stays where it is.
+- Focused results, choices and gaps are in Stage 80. Safari has not run on this change.
 
 ## Reviewer recheck and sign-off
 

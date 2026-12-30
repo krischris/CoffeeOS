@@ -4377,3 +4377,53 @@ with Back never overwrites records saved in the meantime. Safari tests cover bot
   `test:inventory` passed. Firefox does not restore pages here, so it only covers the flow.
 - Behaviour change: returning with Back reloads the page, so an unsaved draft is lost.
 - Unverified: the items in `TESTS.md`, physical iPhone/iPad and the deployed host.
+
+## Stage 80: The Latest Edit Wins When Merging
+
+- [ ] **Status:** Implemented 2026-12-30; awaiting independent review. Not run in Safari.
+
+### Goal
+
+Importing a backup keeps the version of each bean and session that was edited last, or, if the
+user chooses so, the backup's version. An import never hides a photo or silently brings back an
+older one. Specification: [docs/tickets/latest-edit-wins.md](docs/tickets/latest-edit-wins.md).
+Rule and format: [docs/backup-format.md](docs/backup-format.md#merge-rule).
+
+### Tasks
+
+1. [x] Schema v5: nullable `updated_at` in both tables, with `schema-v4-before-edit-time` and
+   the combined, checkpointed ALTER of Stages 72 and 75.
+2. [x] Set the edit time in the same statement as a user's change; always later than before.
+3. [x] One merge definition (`planMerge`) for previews, their currency check, archives, CSV,
+   Parquet, combined files and Drive.
+4. [x] "Keep latest changes" and "Override with backup" in the review, in the Drive review and
+   beside the older-files import, with counts that follow the choice.
+5. [x] Backup format 6 / schema 4, CSV and combined columns, `coffeeos-content-v4`,
+   `docs/fixtures/example-v6.coffeeos`.
+6. [x] Regressions, the pinned `3aab895` baseline, and documentation.
+
+### Acceptance Criteria (Stage 80 Gate)
+
+The ticket's criteria 1–11. Maintained coverage:
+
+| Criterion | Test |
+| --- | --- |
+| 1, 2, 3, 7, 9, 11 | `tests/merge-checks.mjs` (`merge-<browser>`) |
+| 10 | `tests/merge-checks.mjs`: import review and Drive review, driven through the page |
+| 4, 5 | `tests/bean-upgrade.mjs` (`upgrade-{legacy,jpeg,archive,edit-time,recent}-<browser>`) |
+| 6 | `tests/bean-upgrade.mjs` and the fingerprint check in `tests/merge-checks.mjs` |
+| 8 | `tests/suites.mjs`, `test:inventory` |
+
+### Decisions within the ticket
+
+- A known edit time counts as later than an unknown one, so a backup's known edit can remove a
+  photo from a bean whose own edit time is unknown. The recovery copy still holds that photo.
+- A bean here with a damaged photo has a photo, so an old backup does not replace it by default.
+- Taking an edit time for an otherwise equal record also keeps a recovery copy first.
+- An override keeps a recovery copy even if it only adds records.
+- A file with neither photo column, from before photos, never changes a photo, not even with
+  an override.
+- The last valid time, the end of year 9999, is a cap. Without it such a record could no longer
+  be restored from its backup.
+- Choosing other older files returns the choice to the default, because that is another import.
+- A merge that only changes an edit time makes an open draft of that record stale.

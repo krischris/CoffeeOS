@@ -14,8 +14,8 @@ export async function withCurrentBuild(checks) {
     const base = 'http://127.0.0.1:5175/CoffeeOS/';
     await browser.open(base);
     const {evaluate} = browser;
-    const mode = await evaluate('return (await getDB()).getStorageMode();');
-    assert.equal(mode, process.env.TEST_FIREFOX ? 'opfs' : 'indexeddb');
+    const mode = process.env.TEST_STORAGE_MODE ?? (process.env.TEST_FIREFOX ? 'opfs' : 'indexeddb');
+    await browser.useBackend(mode);
     await evaluate(`const db=await getDB();
       const other=await db.addBean({name:'Keep functional bean'});
       const bean=await db.addBean({name:'Functional bean ☕',roast_date:'2025-01-02',freeze_date:null});

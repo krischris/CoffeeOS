@@ -386,7 +386,8 @@ try {
     await waitFor(`document.querySelector('.startup-status[role="alert"]')`);
     assert.match(await sync(`return document.querySelector('.startup-status').textContent;`), /already open/);
     await api('/window', { handle: firstHandle });
-    const primaryMode = await evaluate(`const db = await getDB(); const mode = db.getStorageMode(); await db.closeDB(); return mode;`);
+    const { mode: primaryMode, files: primaryFiles } = await evaluate(`const db = await getDB(); const mode = db.getStorageMode();
+      const files = (await db.exportData('parquet')).map(file => Array.from(file.data)); await db.closeDB(); return { mode, files };`);
     await api('/window', { handle: second.handle });
     await evaluate(`
       const db = await getDB();
@@ -395,7 +396,7 @@ try {
       try {
         let error;
         try { await db.initDB(); } catch (failure) { error = String(failure); }
-        if (${JSON.stringify(primaryMode)} === 'opfs' && !error?.includes('needs OPFS')) throw new Error('Existing OPFS must not silently switch to empty fallback: ' + error);
+        if (${JSON.stringify(primaryMode)} === 'opfs' && !error?.includes('OPFS')) throw new Error('Existing OPFS must not silently switch to empty fallback: ' + error);
         await db.closeDB();
         // Deliberately start a separate fallback fixture after verifying the guard.
         const store = await new Promise((resolve, reject) => {
@@ -404,7 +405,12 @@ try {
         });
         await new Promise((resolve, reject) => {
           const tx = store.transaction('snapshots', 'readwrite');
-          tx.objectStore('snapshots').delete('backend-v1');
+          // An OPFS profile has no snapshot; startup never invents one for the fallback.
+          if (${JSON.stringify(primaryMode)} === 'opfs') {
+            const [beans, brew_sessions] = ${JSON.stringify(primaryFiles)}.map(file => new Uint8Array(file));
+            tx.objectStore('snapshots').put({ beans, brew_sessions }, 'tables-v1');
+            tx.objectStore('snapshots').put('indexeddb', 'backend-v1');
+          } else tx.objectStore('snapshots').delete('backend-v1');
           tx.oncomplete = resolve; tx.onabort = () => reject(tx.error);
         });
         store.close();

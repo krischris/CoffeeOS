@@ -49,6 +49,7 @@ export function getDatabaseStartupPhase(): string { return startupPhase; }
 let photoMigrationNotice: string | null = null;
 export function getPhotoMigrationNotice(): string | null { return photoMigrationNotice; }
 let releaseOwnership: (() => void) | null = null;
+let engineWorker: Worker | null = null;
 
 // A second in-memory engine would overwrite the first engine's whole snapshot.
 // Hold ownership for the engine's lifetime, including reads and exports.
@@ -209,6 +210,7 @@ async function createEngine(): Promise<{ db: duckdb.AsyncDuckDB; parquetURL: str
   let worker: Worker;
   try { worker = new Worker(bootstrap ?? bundle.mainWorker); }
   catch (error) { if (bootstrap) URL.revokeObjectURL(bootstrap); throw error; }
+  engineWorker = worker;
   const db = new duckdb.AsyncDuckDB(new duckdb.ConsoleLogger(duckdb.LogLevel.WARNING), worker);
   // The pinned SDK clears pending tasks on Worker.error without rejecting them.
   // Bound instantiation BEFORE opening/registering any persistent database files.
@@ -825,6 +827,21 @@ export function closeDB(): Promise<void> {
     }
   });
 }
+
+// Safari can keep a page that was navigated away from, including its worker. That page
+// would hold the OPFS files, so a newly opened CoffeeOS could not start, and coming back
+// to it would resume an engine that missed later changes. Stop the engine like a closed
+// tab does, and reopen saved storage if the user returns.
+let suspended = false;
+window.addEventListener('pagehide', event => {
+  if (!event.persisted || !engineWorker) return;
+  suspended = true;
+  engineWorker.terminate();
+  database = null;
+  releaseOwnership?.();
+  releaseOwnership = null;
+});
+window.addEventListener('pageshow', event => { if (event.persisted && suspended) window.location.reload(); });
 
 if (import.meta.hot) {
   import.meta.hot.dispose(() => closeDB().catch((error: unknown) => console.error('Database cleanup failed.', error)));

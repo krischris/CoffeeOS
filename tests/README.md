@@ -41,7 +41,7 @@ override executable locations. The runner does not change the normal browser pro
 | --- | --- |
 | Build/type checks, harness tests, test inventory, Drive helper | Local Node |
 | Dev/production main/helper isolation headers and relative `/CoffeeOS/` assets | Local HTTP |
-| Startup, navigation, beans/brews, charts/editor layout, gestures, IO, persistence, failures, history scale, legacy text, worker recovery | Safari/IndexedDB; opt-in Firefox/OPFS (Firefox suites cover their supported interactions) |
+| Startup, navigation, beans/brews, charts/editor layout, gestures, IO, persistence, failures, history scale, legacy text, worker recovery | Safari/IndexedDB and Safari/OPFS; opt-in Firefox/OPFS (Firefox suites cover their supported interactions) |
 | WebP/photo conversion, legacy photo migration, archive preview/merge/recovery and rollback | Both browsers/backends |
 | Historical archive, ZIP/Parquet schemas, microseconds, binary64, nulls, photos, Python DEFLATE and malformed archives, candidate round trips | Python/PyArrow plus both browser backup suites |
 | Mocked Drive adapter, authorization, restore/revision races, content fingerprints, diagnostics, removed recovery UI | Both browsers/backends |
@@ -72,13 +72,13 @@ history and worker helpers run only in the current-production owner:
 
 | Entry point | Responsibility |
 | --- | --- |
-| `upgrade-{legacy,jpeg,recent}-<browser>` | Same-profile/origin migration, exact fields/photos/recoveries and fingerprints, old CSV/Parquet and archive round trips, failed migration/open preservation, ownership lock and short edit/write/delete/reload |
-| `review-<browser>` | Current production `/CoffeeOS/` fixture: startup/worker failures and durable bytes, bean/session gestures/edit/delete/rollback, UI remediation (new-session bean, chart boundaries, edit focus/feedback, draft retention), session bean filtering and refresh, backup UI/recovery, legacy text, transaction faults, history scale and runtime-worker recovery |
+| `upgrade-{legacy,jpeg,archive,recent}-<browser>` | Same-profile/origin migration, exact fields/photos/recoveries and fingerprints, old CSV/Parquet and archive round trips, failed migration/open preservation, ownership lock and short edit/write/delete/reload |
+| `review-<browser>` | Current production `/CoffeeOS/` fixture: startup/worker failures and durable bytes, reopening after leaving the page and returning with Back, bean/session gestures/edit/delete/rollback, UI remediation (new-session bean, chart boundaries, edit focus/feedback, draft retention), session bean filtering and refresh, backup UI/recovery, legacy text, transaction faults, history scale and runtime-worker recovery |
 | `photos-<browser>` | Current production fixture: WebP migration rollback/retry and once-only conversion, undecodable photos, interrupted first launch (OPFS), photo compression and full photo workflows |
 | `drive-<browser>` | Mocked Drive transfers, content/revision races, restore and recovery-view regressions, once per selected browser |
 | `motion-firefox` | Only swipe assertions with native reduced-motion preference; explicitly select Firefox |
 | `offline-<browser>` | Real generated production worker and disconnected cold startup/update/write/backup compatibility; Safari on IndexedDB, Firefox on OPFS |
-| `offline-opfs-safari` | The same offline matrix on OPFS, which Safari 27.3 and later select |
+| `{review,photos,upgrade-*,offline}-opfs-safari` | The same matrices on OPFS, which Safari 27.3 and later select for a new collection; the default Safari suites keep IndexedDB |
 
 Current production fixtures add automation-only hooks under `.cache/`; none ship
 in `dist/`. Their isolation-only worker supports injected network/startup faults.

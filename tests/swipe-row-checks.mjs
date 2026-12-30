@@ -26,7 +26,8 @@ export async function checkSwipeRows({sync, evaluate, waitFor, api, showWindow})
       x:new DOMMatrixReadOnly(getComputedStyle(s).transform).m41,pressed:s.classList.contains('is-pressed'),dragging:s.classList.contains('is-swiping'),
       duration:getComputedStyle(s).transitionDuration,inline:s.style.transform,remove:r.querySelector('.${bean?'bean':'session'}-delete').hidden,
       inert:r.querySelector('.${bean?'bean':'session'}-delete').inert,open:r.classList.contains('delete-revealed')};`);
-    const settled=x=>waitFor(`Math.abs(new DOMMatrixReadOnly(getComputedStyle(document.querySelector('${surface}')).transform).m41-(${x}))<0.1`);
+    const settled=x=>waitFor(`Math.abs(new DOMMatrixReadOnly(getComputedStyle(document.querySelector('${surface}')).transform).m41-(${x}))<0.1
+      && !document.querySelector('${surface}').getAnimations().length`);
     await event('pointerdown');assert.equal((await state()).pressed,true,kind+' immediate contact feedback');
     await event('pointermove',-8,1);
     assert.equal(await touchMove(-8,1),true,kind+' pointermove-first horizontal swipe blocks native scroll');

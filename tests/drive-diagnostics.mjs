@@ -11,7 +11,7 @@ async function request(path, body, method = body === undefined ? 'GET' : 'POST')
 }
 const api = (path, body, method) => request(`/session/${session}${path}`, body, method);
 const sync = script => api('/execute/sync', { script, args: [] });
-const evaluate = script => api('/execute/async', { script: `const done=arguments[arguments.length-1];(async()=>{${script}})().then(value=>done({value}),()=>done({error:'Diagnostic assertion failed'}));`, args: [] }).then(r => { if (r.error) throw Error(r.error); return r.value; });
+const evaluate = script => api('/execute/async', { script: `const done=arguments[arguments.length-1];(async()=>{${script}})().then(value=>done({value}),error=>done({error:'Diagnostic assertion failed: '+error}));`, args: [] }).then(r => { if (r.error) throw Error(r.error); return r.value; });
 async function ready() { for(let i=0;i<150;i++){if(await sync(`return document.querySelector('#app')?.getAttribute('aria-busy')==='false'`))return;await new Promise(r=>setTimeout(r,100));}throw Error('Startup timed out'); }
 try {
   session=(await request('/session',{capabilities:{alwaysMatch:{browserName:'safari'}}})).sessionId;
@@ -22,7 +22,7 @@ try {
   const result=await evaluate(String.raw`
     const module=path=>import(performance.getEntriesByType('resource').find(r=>new URL(r.name).pathname===path)?.name??path);
     const db=await module('/src/db.ts'), diagnostics=await module('/src/driveDiagnostics.ts');
-    const check=(value)=>{if(!value)throw Error('Assertion failed');};
+    let checks=0;const check=(value)=>{checks++;if(!value)throw Error('check '+checks+' '+(window.coffeeosDriveDebug?.report()??''));};
     const bean=await db.addBean({name:'PRIVATE bean sentinel'});
     await db.addBrewSession({bean_id:bean.id,dose_g:18,water_g:0,time_str:'',temp_c:null,grind_um:null,comment:'PRIVATE comment sentinel',yield_g:null,tds_pct:null,extraction_pct:null});
     const before=JSON.stringify({beans:await db.getBeans(),sessions:await db.getBrewSessions(),revision:(await db.captureDriveSnapshot()).revision,copies:await db.listImportRecoveries()});

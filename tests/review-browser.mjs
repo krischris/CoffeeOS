@@ -1,5 +1,6 @@
 import {withCurrentBuild} from './current-build-browser.mjs';
 import {checkStartupFailures} from './startup-checks.mjs';
+import {checkPageReturn} from './page-return-checks.mjs';
 import {checkBeanManager} from './bean-manager-checks.mjs';
 import {checkSwipeRows} from './swipe-row-checks.mjs';
 import {checkBeanDeletion} from './bean-delete-checks.mjs';
@@ -14,6 +15,7 @@ import {checkReviewRemediation, checkHistoryScale, checkRuntimeWorkerFailure} fr
 
 await withCurrentBuild(async context => {
   await checkStartupFailures(context);
+  await checkPageReturn(context);
   await context.openBeans();
   await checkBeanManager({...context, screenshotPath:process.env.BEAN_SCREENSHOT_PATH});
   await checkSwipeRows(context);

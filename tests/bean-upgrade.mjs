@@ -18,16 +18,10 @@ try {
   assert.equal(response.headers.get('Cross-Origin-Opener-Policy'), 'same-origin');
   assert.equal(response.headers.get('Cross-Origin-Embedder-Policy'), 'require-corp');
   await checkIsolationWorker();
-  for (const mode of (process.env.TEST_STORAGE_MODES?.split(',') ?? [process.env.TEST_FIREFOX ? 'opfs' : 'indexeddb'])) {
+  for (const mode of [process.env.TEST_STORAGE_MODE ?? (process.env.TEST_FIREFOX ? 'opfs' : 'indexeddb')]) {
     faults.build = 'previous';
     await browser.open(base);
-    if (mode === 'indexeddb') {
-      await evaluate(`const db = await getDB(); await db.closeDB();
-        const store = await new Promise((resolve, reject) => {const r = indexedDB.open('coffeos-snapshots', 1); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error);});
-        await new Promise((resolve, reject) => {const tx = store.transaction('snapshots', 'readwrite'); tx.objectStore('snapshots').put('indexeddb', 'backend-v1'); tx.oncomplete = resolve; tx.onabort = () => reject(tx.error);});
-        store.close(); await db.initDB();`);
-    }
-    assert.equal(await evaluate(`return (await getDB()).getStorageMode();`), mode);
+    await browser.useBackend(mode);
     const seeded = await evaluate(`const db = await getDB();
       const canvas=document.createElement('canvas');canvas.width=16;canvas.height=16;canvas.getContext('2d').fillRect(0,0,16,16);
       const bean = await db.addBean({name: 'Old bean ☕', roast_date:'2025-01-02', freeze_date:null, photo_jpeg:canvas.toDataURL('image/jpeg')});

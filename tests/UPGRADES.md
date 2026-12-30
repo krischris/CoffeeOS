@@ -49,7 +49,9 @@ suite runs only swipe regressions with reduced motion; it never seeds an old bui
 Safari's current functional run also checks edit-form phone geometry and saves a
 screenshot in `.cache/`.
 Failure injection is confined
-to automation fixtures. Safari currently selects IndexedDB; Firefox covers OPFS.
+to automation fixtures. Safari 27.3 and later select OPFS, so
+the `*-opfs-safari` suites use it directly, while the default Safari suites move
+the empty first-use collection to IndexedDB before seeding it. Firefox covers OPFS.
 Service-worker replacement runs with host isolation headers; it is not proof of
 GitHub Pages or physical iOS Home Screen behavior.
 The original fault-injection matrix serves the isolation-only worker template

@@ -78,7 +78,7 @@ export async function checkUIRemediation({sync, evaluate, waitFor, state, openBe
     await waitFor(`!document.querySelector('.bean-form fieldset').disabled`); await beansIdle();
   };
   const formState = () => sync(`const form=document.querySelector('.bean-form'),error=form.querySelector('.form-error');return {hidden:form.hidden,
-    error:error.hidden?null:error.textContent,message:form.querySelector('.form-message').textContent,collection:document.querySelector('.collection-message').textContent};`);
+    failure:error.hidden?null:error.textContent,message:form.querySelector('.form-message').textContent,collection:document.querySelector('.collection-message').textContent};`);
 
   // F3/F6: untouched line breaks survive, and the result is announced outside the closed form.
   for (const date of [null, '2026-12-01']) {
@@ -101,7 +101,7 @@ export async function checkUIRemediation({sync, evaluate, waitFor, state, openBe
     await waitFor(`/^(Archived|Unarchived) /.test(document.querySelector('.collection-message').textContent)`); await beansIdle();
     await submitEdit();
     const saved = await beanById(second.id);
-    assert.deepEqual([(await formState()).error, saved.name, saved.roast_date, Boolean(saved.archived_at)], [null, name, `2026-11-0${archived ? 1 : 2}`, archived]);
+    assert.deepEqual([(await formState()).failure, saved.name, saved.roast_date, Boolean(saved.archived_at)], [null, name, `2026-11-0${archived ? 1 : 2}`, archived]);
     if (!archived) await sync(`document.querySelector('.bean-archive-toggle').click();`);
   }
   // A change made elsewhere is still a conflict, even if the current card is then archived.
@@ -112,7 +112,7 @@ export async function checkUIRemediation({sync, evaluate, waitFor, state, openBe
   await sync(`const card=document.querySelector('${card(second.id)}');card.querySelector('.bean-actions').click();card.querySelector('.bean-archive').click();`);
   await waitFor(`document.querySelector('.collection-message').textContent.startsWith('Archived Changed elsewhere')`); await beansIdle();
   await submitEdit();
-  assert.match((await formState()).error, /changed or was deleted/);
+  assert.match((await formState()).failure, /changed or was deleted/);
   assert.equal((await beanById(second.id)).name, 'Changed elsewhere');
   await sync(`document.querySelector('.cancel-bean').click();`);
 

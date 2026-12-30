@@ -50,6 +50,7 @@ let photoMigrationNotice: string | null = null;
 export function getPhotoMigrationNotice(): string | null { return photoMigrationNotice; }
 let releaseOwnership: (() => void) | null = null;
 let engineWorker: Worker | null = null;
+let suspended = false;
 
 // A second in-memory engine would overwrite the first engine's whole snapshot.
 // Hold ownership for the engine's lifetime, including reads and exports.
@@ -200,6 +201,8 @@ async function createEngine(): Promise<{ db: duckdb.AsyncDuckDB; parquetURL: str
     eh: { mainModule: ehWasm, mainWorker: ehWorker },
   });
   if (!bundle.mainWorker) throw new Error('No compatible database worker is available.');
+  // This startup read saved storage before the page was left; see pagehide below.
+  if (suspended) throw new DatabaseStartupError('CoffeeOS was left while opening. Reload to open your saved coffee data.');
   startupPhase = 'Loading the database worker and Wasm';
   // A blob bootstrap inherits the page's isolation policy on headerless hosts.
   // importScripts still uses the same Vite-managed, cacheable worker asset.
@@ -830,13 +833,12 @@ export function closeDB(): Promise<void> {
 
 // Safari can keep a page that was navigated away from, including its worker. That page
 // would hold the OPFS files, so a newly opened CoffeeOS could not start, and coming back
-// to it would resume an engine that missed later changes. Stop the engine like a closed
-// tab does, and reopen saved storage if the user returns.
-let suspended = false;
+// to it would resume an engine, or a startup, that missed later changes. Stop it like a
+// closed tab does, and reopen saved storage if the user returns.
 window.addEventListener('pagehide', event => {
-  if (!event.persisted || !engineWorker) return;
+  if (!event.persisted || !(initialization || engineWorker)) return;
   suspended = true;
-  engineWorker.terminate();
+  engineWorker?.terminate();
   database = null;
   releaseOwnership?.();
   releaseOwnership = null;

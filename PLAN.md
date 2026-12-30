@@ -4483,3 +4483,20 @@ Findings, commits and regressions are listed in [REVIEW.md](REVIEW.md).
   rejected by the duplicate check, so that fixture cannot tell the two apart.
 - `production`, `db-firefox-mvp` and `offline` passed at `0b6995a`
   (`2026-12-30T17-16-40.865Z-1094`). Safari is unverified.
+
+### Recheck fixes — 2026-12-30 (REV-20261230-06-F7 to F9; reviewer recheck pending)
+
+- Headless Firefox at `4176d37`, run `2026-12-30T17-27-41.159Z-4247`: build, `merge`, `backups`,
+  `python-roundtrip`, `drive`, and `upgrade-archive`, `-edit-time` and `-recent` passed.
+  `upgrade-jpeg` was unstable. `upgrade-legacy` **failed**: the worker stalled during a start
+  that should stop with an error, which the new rule did not cover yet.
+- With that covered, at `b0cdfc4`, run `2026-12-30T17-36-04.973Z-7009`: four `upgrade-*` suites
+  passed and `upgrade-legacy` was **unstable**, with one reload of the current build. No app
+  code changed between the two runs.
+- One-offs: `merge` on IndexedDB, the review checks after `session-filter` on both backends, and
+  the four pinned upgrade baselines on IndexedDB passed.
+- The new photo checks fail on the code before each fix. Two hangs injected into the current
+  build after an interrupted upgrade, in WAL recovery and in the schema check, failed the suite.
+- `test:inventory`, `test:harness` (11/11) and `tests/engine-stall.test.mjs` (4/4) passed.
+- The logged stalls all had one worker that never loaded, before any storage or upgrade code
+  ran. Their cause is still unknown. Safari is unverified.

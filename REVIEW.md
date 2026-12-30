@@ -58,6 +58,10 @@ the user can choose to let the backup win instead. See the ticket
   at "Loading the database worker and Wasm". Seen in `2ccf66c`, `3aab895`, the unchanged
   `7f3878a` suite and the current build. After 120 s the app shows its reload message, and a
   reload opened every record. The cause is unknown, and that code is unchanged since `7f3878a`.
+  The upgrade suites now report such a run as unstable and log its state before the reload.
+- Open, older than this change: a newly typed measurement with 16 or 17 digits can be stored
+  one unit off in its last digit, because the engine can bind it that way. A correction that
+  small can also be lost. Unchanged values are not affected.
 - The audits used Node probes and code traces only, without a browser. The main checkout
   changed at 12:44 through another session; REV-20261230-02 reran every probe at the
   pinned commit.
@@ -151,6 +155,15 @@ REV-20261230-06 requested changes. The coordinator holds both reports. All fixes
 | REV-20261230-06-F5 | P3 | Edit times stop at the end of year 9999 | Accepted by the coordinator; documented in `ead43dd`, no code change |
 | REV-20261230-06-F6 | P3 | Wrong guidance on archived state, photos, formats and recovery copies | `ead43dd` |
 | REV-20261230-05-F1 | P3 | Saving an imported session unchanged could alter a long number and count as an edit | `6dea7e0`, `1f8b45f`; `checkEditTimes` in `tests/merge-checks.mjs` |
+
+The recheck of `c059695` in REV-20261230-06 resolved F1, F2, F4, F6 and 05-F1, and asked for
+three more corrections, also **implemented; awaiting reviewer recheck**.
+
+| Finding | Priority | Defect | Fix and regression |
+| --- | --- | --- | --- |
+| REV-20261230-06-F7 | P2 | A JPEG hidden behind a WebP was stored when the WebP could not be checked | `691923e`; `checkOldBackupMerges` in `tests/merge-checks.mjs` |
+| REV-20261230-06-F8 | P2 | A changed photo check refused Override and Replace | `b2e6d68`; same check |
+| REV-20261230-06-F9 | P2 | The upgrade tests reloaded after any startup timeout | `4176d37`, `b0cdfc4`; `tests/engine-stall.test.mjs`, `tests/harness.test.mjs` |
 
 ## Reviewer recheck and sign-off
 

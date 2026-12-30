@@ -56,12 +56,19 @@ export function isValidWebPPhoto(value: string): boolean {
 
 export function isValidBeanPhoto(value: string): boolean { return isValidJPEGPhoto(value) || isValidWebPPhoto(value); }
 
+/** The image itself cannot be decoded, unlike an encoder or resource failure worth retrying. */
+export class UnreadablePhotoError extends Error {}
+
 export async function compressBeanPhoto(file: File): Promise<string> {
   const url = URL.createObjectURL(file);
   const image = new Image();
   try {
     image.src = url;
-    await image.decode();
+    try { await image.decode(); }
+    catch (error) {
+      if (error instanceof DOMException) throw new UnreadablePhotoError('This photo could not be read. Try a JPEG or PNG image.', { cause: error });
+      throw error;
+    }
     const scale = Math.min(1, 1600 / Math.max(image.naturalWidth, image.naturalHeight));
     const canvas = document.createElement('canvas');
     let width = Math.max(1, Math.round(image.naturalWidth * scale));

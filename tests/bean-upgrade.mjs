@@ -107,6 +107,18 @@ try {
       faults.build = 'candidate';
     }
     faults.failPhotoMigration = faults.failArchiveMigration = '';
+    // REV-20261230-01-F1: closing the tab after the ALTER commit leaves it in the WAL,
+    // which this engine cannot replay while opening. The next start must recover it.
+    if (mode === 'opfs' && predatesArchive) {
+      faults.failCheckpoint = true;
+      await api('/url', {url:base});
+      await waitFor(`document.querySelector('.startup-status[role="alert"]')`);
+      assert.equal(await evaluate('return (await getDB()).getStorageMode();'), null);
+      const wal = await evaluate(`const root=await navigator.storage.getDirectory();return (await (await root.getFileHandle('coffeos.db.wal')).getFile()).size;`);
+      assert.ok(wal > 0, 'the interrupted upgrade left its ALTER in the WAL');
+      faults.failCheckpoint = false;
+      await api('/url', {url:'about:blank'});
+    }
     await api('/url', {url:base}); await ready();
     await evaluate(`const reg = await navigator.serviceWorker.getRegistration(); await reg.update();
       const worker = reg.installing || reg.waiting;

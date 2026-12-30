@@ -4158,6 +4158,64 @@ formats or stored records. The fixes belong to Stages 3, 4, 15, 21, 32 and 72.
 - Not run: any Safari check, physical iOS touch/keyboard/VoiceOver, the full suite and
   upgrade suites (no storage, startup or format code changed).
 
+## Stage 75: Storage Startup Recovery (REV-20261230-01)
+
+- [x] **Status:** Implemented 2026-12-30; independent reviewer recheck pending.
+  F4 needs a product decision and is not changed.
+
+### Goal
+
+Fix the confirmed storage findings of review REV-20261230-01 so an interrupted
+upgrade, one undecodable photo or an interrupted first launch never locks a user
+out of the app.
+
+### Tasks
+
+1. [x] **F1 (P1):** the pinned engine cannot replay a committed `ALTER TABLE` from the
+   WAL while opening its main database. An OPFS upgrade closed or failed before its
+   first checkpoint could never open again, in either release. Checkpoint directly
+   after the ALTER commit. When opening an existing database fails on WAL replay,
+   replay the same files through `ATTACH`, checkpoint, and open again.
+2. [x] **F2 (P2):** a JPEG with valid markers that the browser cannot decode stopped
+   every start and stored another full recovery copy each time. Keep such a photo's
+   bytes with the existing notice and continue. Encoder failures still stop startup;
+   retries reuse the recovery copy of an unchanged collection.
+3. [x] **F3 (P2):** a first launch closed before its tables existed was treated as
+   damaged saved storage forever. Resume first use only when the metadata store is
+   entirely empty and the database is blank or holds no table. Create both tables in
+   one transaction.
+4. [x] **F5 (P3):** order beans by the stored creation time, not its millisecond alias.
+5. [ ] **F4 (P3), product decision:** merging a pre-WebP backup stores its JPEG beside
+   the current WebP photo, which stays the one shown. Existing checks assert that both
+   are kept. Decide whether the backup's photo should replace the current one.
+
+### Acceptance Criteria (Stage 75 Gate)
+
+- v1, v2 and v3 OPFS upgrades interrupted after the ALTER commit reopen on the next
+  start with exact records. Failed copies and ALTERs still leave the previous release
+  working. A corrupt database is still refused with its bytes unchanged.
+- One undecodable photo keeps its bytes and notice across reloads while readable
+  photos convert; repeated failed attempts keep one recovery copy.
+- Interrupted first launches resume empty. Blank files with any recorded metadata,
+  or a database with any unexpected table, still refuse to open.
+- Storage names, keys, lock, origin and backup formats are unchanged. The recovery
+  info `content` and photo marker `unreadable` fields are optional and additive.
+
+### Verification — 2026-12-30 (implementer self-check)
+
+- Headless Firefox/OPFS on the unfixed source reproduced F1 (`upgrade-jpeg-firefox`),
+  F2 and F3 (`photos-firefox`).
+- With the fix, `photos-firefox` and `upgrade-{legacy,jpeg,archive,recent}-firefox`
+  passed, as did the build and `test:inventory`.
+- Node probes ran the real `src/db.ts` with the pinned browser worker over file-backed
+  OPFS: every interruption point of the v2 (41) and v3 (30) upgrades reopened with
+  exact sessions, against 8 and 4 lockouts before the fix.
+- Known limit: a first launch killed inside DuckDB's initial header write (a 4096-byte
+  file) is still refused, because it cannot be told apart from damage.
+- Unverified: Safari (all suites; Stage 73 found that Safari 27.3.1 now selects OPFS), IndexedDB
+  in a real browser for F2,
+  physical iPhone/iPad, the MVP runtime and the deployed host.
+
 ## Stage 76: Reliable Drive Transfers and Connection State
 
 - [x] **Status:** Complete locally 2026-12-30; focused Node and headless Firefox checks

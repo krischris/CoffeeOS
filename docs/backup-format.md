@@ -337,9 +337,10 @@ original snapshot. A separate internal import recovery is durable before
 converting saved JPEGs. Conversion updates only the photo fields in one
 transaction: `photo_webp` receives the compressed result and `photo_jpeg` becomes
 null. All record IDs, relationships and non-photo values remain exact. Damaged
-historical JPEG bytes that cannot pass the existing JPEG marker contract remain
-intact, with an IO notice. Other encoding failures roll back and show a
-recoverable startup error. IndexedDB snapshot publication uses the existing
+historical JPEG bytes that cannot pass the existing JPEG marker contract, or that
+the browser cannot decode, remain intact with an IO notice and do not block
+startup. Other encoding failures roll back and show a recoverable startup error;
+retries reuse the recovery copy of an unchanged collection. IndexedDB snapshot publication uses the existing
 SQL/snapshot commit protocol; originals are not replaced by an empty database.
 
 The `photo-webp-migration-v1` completion marker is saved only after durability is
@@ -399,7 +400,11 @@ original tables. Startup stores every pending recovery copy (including
 `ALTER`, then adds all missing bean columns in one transaction. A failed copy or
 `ALTER` therefore leaves the entry schema unchanged, shows a recoverable startup
 error and keeps the storage openable by the release being upgraded from. The
-migration rewrites no record. The existing OPFS/WAL names, IndexedDB names,
+migration rewrites no record. It checkpoints directly after the commit. The pinned
+engine cannot replay an `ALTER` from the WAL while opening its main database, so an
+upgrade closed before that checkpoint is finished on the next start by attaching
+the same files, which replays the WAL, and checkpointing them; nothing is
+discarded and other open failures still stop startup. The existing OPFS/WAL names, IndexedDB names,
 snapshot/backend keys, ownership lock and origin are unchanged; the recovery key
 is additive metadata, never storage identity.
 

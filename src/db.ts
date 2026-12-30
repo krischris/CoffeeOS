@@ -7,7 +7,7 @@ import ehParquet from './vendor/duckdb/eh/parquet.duckdb_extension.wasm?url';
 import mvpParquet from './vendor/duckdb/mvp/parquet.duckdb_extension.wasm?url';
 import type { Bean, BrewSession } from './types';
 
-import { compressBeanPhoto, isBeanPhoto, isValidJPEGPhoto, isValidWebPPhoto } from './photos';
+import { compressBeanPhoto, UnreadablePhotoError, isBeanPhoto, isValidJPEGPhoto, isValidWebPPhoto } from './photos';
 import { backupLimits } from './backupContract';
 import { sha256 } from './hash';
 
@@ -125,6 +125,17 @@ function storeRecord(store: IDBDatabase, key: string, value: unknown): Promise<v
   });
 }
 
+/** Every completed start records at least its backend here, so none means no completed start. */
+function hasNoRecords(store: IDBDatabase): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    const transaction = store.transaction('snapshots', 'readonly');
+    const request = transaction.objectStore('snapshots').count();
+    transaction.oncomplete = () => resolve(request.result === 0);
+    transaction.onabort = () => reject(transaction.error ?? new Error('Could not read saved coffee data.'));
+    transaction.onerror = () => { /* onabort reports the final transaction failure. */ };
+  });
+}
+
 async function snapshotTables(state: Database, key = snapshotKey): Promise<void> {
   if (!state.snapshots) return;
   await storeRecord(state.snapshots, key, await captureTables(state));
@@ -238,6 +249,43 @@ async function createEngine(): Promise<{ db: duckdb.AsyncDuckDB; parquetURL: str
   }
 }
 
+/** Bind OPFS files to plain DuckDB filenames. This version skips empty handles during
+ * automatic registration and normalizes opfs:// to opfs:/ internally. After `reopening`,
+ * the terminated worker can briefly keep its exclusive file locks: wait for them. */
+async function registerOPFSFiles(db: duckdb.AsyncDuckDB, reopening = false): Promise<{ hasData: boolean }> {
+  const root = await navigator.storage.getDirectory();
+  let hasData = false;
+  for (const name of ['coffeos.db', 'coffeos.db.wal']) {
+    const handle = await root.getFileHandle(name, { create: true });
+    if (name === 'coffeos.db') hasData = (await handle.getFile()).size > 0;
+    for (let attempts = reopening ? 30 : 0; ; attempts--) {
+      try { await db.registerFileHandle(name, handle, duckdb.DuckDBDataProtocol.BROWSER_FSACCESS, true); break; }
+      catch (error) {
+        if (attempts <= 0) throw error;
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+    }
+  }
+  return { hasData };
+}
+
+/** This engine cannot replay a committed ALTER TABLE from the WAL while opening its main
+ * database, so an upgrade interrupted before its checkpoint would never open again.
+ * ATTACH replays the same WAL. Checkpoint the result; no saved record is discarded. */
+async function replayInterruptedUpgrade(): Promise<void> {
+  const { db } = await createEngine();
+  try {
+    await registerOPFSFiles(db, true);
+    await db.open({ path: ':memory:', useDirectIO: true });
+    const connection = await db.connect();
+    await connection.query(`ATTACH '${databasePath.slice('opfs://'.length)}' AS saved`);
+    await connection.query('CHECKPOINT saved');
+    await connection.query('DETACH saved');
+    await db.flushFiles();
+    await connection.close();
+  } finally { await db.terminate(); }
+}
+
 async function initialize(): Promise<void> {
   try {
     // Firefox may leave this pending while permission awaits a user decision.
@@ -284,6 +332,8 @@ async function initializeEngine(snapshots: IDBDatabase | null, snapshot: Snapsho
   // Inspect legacy storage before creating an engine or files. Failure to inspect
   // is not evidence of first use, even when backend metadata predates tracking.
   let existingOPFS = false;
+  // A first launch closed early leaves blank files but no metadata: still first use.
+  const neverStarted = preferred === undefined && snapshots !== null && await hasNoRecords(snapshots);
   if (preferred !== 'indexeddb') {
     if (typeof navigator.storage?.getDirectory !== 'function') {
       throw new DatabaseStartupError('Cannot inspect saved OPFS storage. Restore browser storage access and reload.');
@@ -291,7 +341,10 @@ async function initializeEngine(snapshots: IDBDatabase | null, snapshot: Snapsho
     try {
       const root = await navigator.storage.getDirectory();
       for (const name of ['coffeos.db', 'coffeos.db.wal']) {
-        try { await root.getFileHandle(name); existingOPFS = true; }
+        try {
+          const handle = await root.getFileHandle(name);
+          if (!neverStarted || (await handle.getFile()).size > 0) existingOPFS = true;
+        }
         catch (error) { if (!(error instanceof DOMException) || error.name !== 'NotFoundError') throw error; }
       }
       if (preferred === 'opfs') await root.getFileHandle('coffeos.db');
@@ -307,16 +360,21 @@ async function initializeEngine(snapshots: IDBDatabase | null, snapshot: Snapsho
     startupPhase = 'Opening the saved OPFS database';
     let existingFile = existingOPFS;
     try {
-      const root = await navigator.storage.getDirectory();
-      // Bind the URI's OPFS file to a plain DuckDB filename. This version skips
-      // empty handles during automatic registration and normalizes opfs:// to
-      // opfs:/ internally; a plain registered filename avoids both issues.
-      for (const name of ['coffeos.db', 'coffeos.db.wal']) {
-        const handle = await root.getFileHandle(name, { create: true });
-        if (name === 'coffeos.db') existingFile ||= (await handle.getFile()).size > 0;
-        await db.registerFileHandle(name, handle, duckdb.DuckDBDataProtocol.BROWSER_FSACCESS, true);
+      const open = async (reopening = false) => {
+        const { hasData } = await registerOPFSFiles(db, reopening);
+        existingFile ||= hasData;
+        await db.open({ path: databasePath.slice('opfs://'.length), accessMode: duckdb.DuckDBAccessMode.READ_WRITE, useDirectIO: true });
+      };
+      try { await open(); }
+      catch (error) {
+        if (!existingOPFS || !/replaying WAL/i.test(String(error))) throw error;
+        startupPhase = 'Finishing an interrupted storage upgrade';
+        await db.terminate();
+        await replayInterruptedUpgrade();
+        ({ db, parquetURL } = await createEngine());
+        startupPhase = 'Opening the saved OPFS database';
+        await open(true);
       }
-      await db.open({ path: databasePath.slice('opfs://'.length), accessMode: duckdb.DuckDBAccessMode.READ_WRITE, useDirectIO: true });
       storage = 'opfs';
     } catch (error) {
       console.warn('OPFS could not be opened.', error);
@@ -337,14 +395,21 @@ async function initializeEngine(snapshots: IDBDatabase | null, snapshot: Snapsho
     if (storage !== 'opfs') await db.open({ path: ':memory:' });
     startupPhase = 'Checking the saved database schema';
     connection = await db.connect();
+    if (storage === 'opfs' && existingOPFS && neverStarted) {
+      // Blank only if it holds no table at all; anything else must match a known schema.
+      const [found] = await queryRows<{ tables: number }>(connection, 'SELECT count(*)::INTEGER AS tables FROM duckdb_tables() WHERE NOT internal');
+      existingOPFS = found!.tables > 0;
+    }
     if (storage === 'opfs' && existingOPFS) {
       for (const table of tables) await validateStoredSchema(connection, table, table);
     }
     await connection.query(`
       SET autoinstall_known_extensions = false;
       SET autoload_known_extensions = false;
+      BEGIN TRANSACTION;
       CREATE TABLE IF NOT EXISTS beans ${beanDefinition};
       CREATE TABLE IF NOT EXISTS brew_sessions ${brewSessionDefinition};
+      COMMIT;
     `);
 
     if (storage !== 'opfs' && snapshots) storage = 'indexeddb';
@@ -397,6 +462,8 @@ async function initializeEngine(snapshots: IDBDatabase | null, snapshot: Snapsho
         await connection.query('ROLLBACK');
         throw error;
       }
+      // Leave no ALTER in the WAL while photos convert (see replayInterruptedUpgrade).
+      await connection.query('CHECKPOINT');
     }
     const migratedPhotos = await migrateJPEGPhotos(state, snapshots);
     // Establish even an empty first-use snapshot before remembering this backend.
@@ -404,7 +471,7 @@ async function initializeEngine(snapshots: IDBDatabase | null, snapshot: Snapsho
     if (storage === 'indexeddb' && snapshot === undefined) await snapshotTables(state);
     await connection.query('CHECKPOINT');
     await db.flushFiles();
-    if (snapshots && migratedPhotos) await storeRecord(snapshots, 'photo-webp-migration-v1', { version: 1, damaged: Boolean(photoMigrationNotice) });
+    if (snapshots && migratedPhotos) await storeRecord(snapshots, 'photo-webp-migration-v1', { version: 1, damaged: Boolean(photoMigrationNotice), ...migratedPhotos });
     if (snapshots) await storeRecord(snapshots, 'backend-v1', storage);
     if (storage === 'opfs') snapshots?.close();
     database = state;
@@ -422,38 +489,47 @@ async function initializeEngine(snapshots: IDBDatabase | null, snapshot: Snapsho
 }
 
 /** One versioned conversion of the existing collection; later launches skip it. */
-async function migrateJPEGPhotos(state: Database, metadata: IDBDatabase | null): Promise<boolean> {
+async function migrateJPEGPhotos(state: Database, metadata: IDBDatabase | null): Promise<{ unreadable: string[] } | null> {
   photoMigrationNotice = null;
   const damagedNotice = 'Some historical photo bytes are damaged and could not be converted to WebP. Their original bytes are preserved. You can replace those photos in Bean Manager.';
-  const marker = metadata ? await readRecord<{ version: number; damaged: boolean }>(metadata, 'photo-webp-migration-v1') : undefined;
+  const marker = metadata ? await readRecord<{ version: number; damaged: boolean; unreadable?: string[] }>(metadata, 'photo-webp-migration-v1') : undefined;
   if (marker !== undefined) {
     if (marker.version !== 1 || typeof marker.damaged !== 'boolean') throw new DatabaseStartupError('The saved photo-upgrade metadata is unsupported. Your saved data has been kept.');
     if (marker.damaged) {
-      const retained = await queryRows<{ photo_jpeg: string }>(state.connection, 'SELECT photo_jpeg FROM beans WHERE photo_jpeg IS NOT NULL');
-      if (retained.some(photo => !isValidJPEGPhoto(photo.photo_jpeg))) photoMigrationNotice = damagedNotice;
+      const retained = await queryRows<{ id: string; photo_jpeg: string }>(state.connection, 'SELECT id, photo_jpeg FROM beans WHERE photo_jpeg IS NOT NULL');
+      if (retained.some(photo => marker.unreadable?.includes(photo.id) || !isValidJPEGPhoto(photo.photo_jpeg))) photoMigrationNotice = damagedNotice;
     }
-    return false;
+    return null;
   }
+  const unreadable: string[] = [];
   const photos = await queryRows<{ id: string; photo_jpeg: string }>(state.connection,
     'SELECT id, photo_jpeg FROM beans WHERE photo_jpeg IS NOT NULL AND photo_webp IS NULL ORDER BY id');
   const readable = photos.filter(photo => isValidJPEGPhoto(photo.photo_jpeg));
   if (photos.length !== readable.length) photoMigrationNotice = damagedNotice;
-  if (!readable.length) return true;
+  if (!readable.length) return { unreadable };
   // This immutable, downloadable recovery is durable before touching any photo.
   startupPhase = 'Keeping a recovery copy before upgrading saved photos';
-  await retainImportRecovery(state);
+  await retainImportRecovery(state, true);
   await state.connection.query('BEGIN TRANSACTION');
   try {
     for (const [index, photo] of readable.entries()) {
       startupPhase = `Converting saved photos to WebP (${index + 1}/${readable.length})`;
       const binary = atob(photo.photo_jpeg.slice(photo.photo_jpeg.indexOf(',') + 1));
       const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
-      const webp = await compressBeanPhoto(new File([bytes], 'saved-photo.jpg', { type: 'image/jpeg' }));
+      let webp: string;
+      try { webp = await compressBeanPhoto(new File([bytes], 'saved-photo.jpg', { type: 'image/jpeg' })); }
+      catch (error) {
+        if (!(error instanceof UnreadablePhotoError)) throw error;
+        // Retrying cannot help. Keep the original bytes rather than block every record.
+        unreadable.push(photo.id);
+        photoMigrationNotice = damagedNotice;
+        continue;
+      }
       const statement = await state.connection.prepare('UPDATE beans SET photo_webp = ?, photo_jpeg = NULL WHERE id = ?');
       try { await statement.query(webp, photo.id); } finally { await statement.close(); }
     }
     await commitTransaction(state);
-    return true;
+    return { unreadable };
   } catch (error) {
     if (!(error instanceof CommittedWriteError) && !(error instanceof DatabaseRuntimeError)) {
       try { await state.connection.query('ROLLBACK'); } catch { /* Keep the original failure. */ }
@@ -584,11 +660,11 @@ async function write<T>(state: Database, sql: string, params: SQLValue[]): Promi
 }
 
 /** `archivedFirst` lists archived beans newest first by their full-precision archive
- * time, then active beans in the usual creation order. The qualified column avoids
- * the millisecond display alias of the same name, which ORDER BY would bind first. */
+ * time, then active beans in the usual creation order. Qualified columns avoid the
+ * millisecond display aliases of the same names, which ORDER BY would bind first. */
 export function getBeans(options: { archivedFirst?: boolean } = {}): Promise<Bean[]> {
   return withDatabase(({ connection }) => queryRows<Bean>(connection,
-    `SELECT ${beanColumns} FROM beans ORDER BY ${options.archivedFirst ? 'beans.archived_at DESC NULLS LAST, ' : ''}created_at DESC, id DESC`));
+    `SELECT ${beanColumns} FROM beans ORDER BY ${options.archivedFirst ? 'beans.archived_at DESC NULLS LAST, ' : ''}beans.created_at DESC, id DESC`));
 }
 
 type BeanInput = { name: string; roast_date?: string | null; freeze_date?: string | null; photo_jpeg?: string | null; photo_webp?: string | null };
@@ -901,14 +977,17 @@ export function hashBackupContents(data: BackupSnapshot['data']): Promise<string
   });
 }
 
-async function retainImportRecovery(state: Database): Promise<void> {
+/** `reuse` keeps retries from storing another copy of an unchanged collection. */
+async function retainImportRecovery(state: Database, reuse = false): Promise<void> {
   const snapshot = await captureBackup(state);
   // Recovery must itself be downloadable by this version, before any live mutation.
   if (snapshot.data.beans.length + snapshot.data.brew_sessions.length > backupLimits.expanded - backupLimits.manifest - 1024) {
     throw new ImportDataError('The recovery backup is too large. Keep a separate backup and reduce photo sizes before merging changed records.');
   }
+  const content = reuse ? { content: (await Promise.all(tables.map(table => sha256(snapshot.data[table])))).join(':') } : {};
   const store = await openSnapshots();
   try {
+    if (content.content && await hasRecoveryOf(store, content.content)) return;
     await new Promise<void>((resolve, reject) => {
       const tx = store.transaction('snapshots', 'readwrite');
       tx.oncomplete = () => resolve();
@@ -917,26 +996,38 @@ async function retainImportRecovery(state: Database): Promise<void> {
       // add (never put) makes recovery copies immutable, even on a UUID collision.
       const id = crypto.randomUUID();
       tx.objectStore('snapshots').add({ ...snapshot, version: 1 } satisfies RecoveryRecord, recoveryPrefix + id);
-      tx.objectStore('snapshots').add({ created_at: snapshot.exported_at }, recoveryInfoPrefix + id);
+      tx.objectStore('snapshots').add({ created_at: snapshot.exported_at, ...content }, recoveryInfoPrefix + id);
     });
   } finally { store.close(); }
+}
+
+function listKeys(store: IDBDatabase, prefix: string): Promise<string[]> {
+  return new Promise((resolve, reject) => {
+    const results: string[] = [];
+    const tx = store.transaction('snapshots', 'readonly');
+    const request = tx.objectStore('snapshots').openKeyCursor(IDBKeyRange.bound(prefix, prefix + '\uffff'));
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (cursor) { results.push(String(cursor.key)); cursor.continue(); }
+    };
+    tx.oncomplete = () => resolve(results);
+    tx.onabort = () => reject(tx.error);
+  });
+}
+
+/** Copy and info are added in one transaction, so a matching info record proves its copy. */
+async function hasRecoveryOf(store: IDBDatabase, content: string): Promise<boolean> {
+  for (const key of await listKeys(store, recoveryInfoPrefix)) {
+    if ((await readRecord<{ content?: string }>(store, key))?.content === content) return true;
+  }
+  return false;
 }
 
 export function listImportRecoveries(): Promise<RecoveryInfo[]> {
   return withDatabase(async () => {
     const store = await openSnapshots();
     try {
-      const keys = await new Promise<string[]>((resolve, reject) => {
-        const results: string[] = [];
-        const tx = store.transaction('snapshots', 'readonly');
-        const request = tx.objectStore('snapshots').openKeyCursor(IDBKeyRange.bound(recoveryPrefix, recoveryPrefix + '\uffff'));
-        request.onsuccess = () => {
-          const cursor = request.result;
-          if (cursor) { results.push(String(cursor.key)); cursor.continue(); }
-        };
-        tx.oncomplete = () => resolve(results);
-        tx.onabort = () => reject(tx.error);
-      });
+      const keys = await listKeys(store, recoveryPrefix);
       const results: RecoveryInfo[] = [];
       for (const key of keys) {
         const infoKey = recoveryInfoPrefix + key.slice(recoveryPrefix.length);

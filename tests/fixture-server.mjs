@@ -3,11 +3,13 @@ import { readFile } from 'node:fs/promises';
 import { resolve, extname } from 'node:path';
 import { engineTrace } from './engine-stall.mjs';
 export async function startFixtureServer(root, initialBuild = 'candidate') {
-  const faults = {build: initialBuild, failStartup: false, failPhotoMigration: '', failArchiveMigration: '', failEditTimeMigration: '', failAfterCopies: '', traceEngine: false, failCheckpoint: false, holdStartup: false, failWorker: ''};
+  // Upgrade the isolation worker once, separately from switching app builds.
+  // A changed script triggers skipWaiting and can abort an in-flight Wasm fetch in Firefox.
+  const faults = {build: initialBuild, isolationBuild: initialBuild, failStartup: false, failPhotoMigration: '', failArchiveMigration: '', failEditTimeMigration: '', failAfterCopies: '', traceEngine: false, failCheckpoint: false, holdStartup: false, failWorker: ''};
   const mime = {'.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm'};
   const server = createServer(async (req, res) => {
     try {
-      const {build, failStartup, failPhotoMigration, failArchiveMigration, failEditTimeMigration, failAfterCopies, traceEngine, failCheckpoint, holdStartup, failWorker} = faults;
+      const {build, isolationBuild, failStartup, failPhotoMigration, failArchiveMigration, failEditTimeMigration, failAfterCopies, traceEngine, failCheckpoint, holdStartup, failWorker} = faults;
       const requested = new URL(req.url, 'http://localhost');
       const path = requested.pathname;
       if (!path.startsWith('/CoffeeOS/')) { res.writeHead(404).end(); return; }
@@ -41,7 +43,7 @@ export async function startFixtureServer(root, initialBuild = 'candidate') {
           return request;};</script>`));
       res.writeHead(200, {'Content-Type': mime[extname(relative)] ?? 'application/octet-stream',
         'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp', 'Cache-Control': 'no-store'});
-      res.end(relative === 'coi-serviceworker.js' ? Buffer.concat([data, Buffer.from('\n// Upgrade fixture: ' + build)]) : data);
+      res.end(relative === 'coi-serviceworker.js' ? Buffer.concat([data, Buffer.from('\n// Upgrade fixture: ' + isolationBuild)]) : data);
     } catch { res.writeHead(404).end(); }
   });
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(5175, '127.0.0.1', resolve); });

@@ -15,13 +15,15 @@ const base = 'http://127.0.0.1:5175/CoffeeOS/';
 async function checkIsolationWorker() {
   const worker = await fetch(new URL('coi-serviceworker.js', base));
   assert.equal(worker.status, 200);
-  assert.match(await worker.text(), /^const offlineBuild = null;$/m, `${faults.build} fault-injection fixture needs an isolation-only worker`);
+  const script = await worker.text();
+  assert.match(script, /^const offlineBuild = null;$/m, `${faults.build} fault-injection fixture needs an isolation-only worker`);
+  return script;
 }
 try {
   const response = await fetch(base);
   assert.equal(response.headers.get('Cross-Origin-Opener-Policy'), 'same-origin');
   assert.equal(response.headers.get('Cross-Origin-Embedder-Policy'), 'require-corp');
-  await checkIsolationWorker();
+  const previousWorker = await checkIsolationWorker();
   for (const mode of [process.env.TEST_STORAGE_MODE ?? (process.env.TEST_FIREFOX ? 'opfs' : 'indexeddb')]) {
     faults.build = 'previous';
     await browser.open(base);
@@ -69,7 +71,9 @@ try {
     await evaluate(`await navigator.serviceWorker.register('./coi-serviceworker.js'); await navigator.serviceWorker.ready;`);
     await evaluate(`await (await getDB()).closeDB();`);
     faults.build = 'candidate';
-    await checkIsolationWorker();
+    faults.isolationBuild = 'candidate';
+    const candidateWorker = await checkIsolationWorker();
+    assert.ok(candidateWorker !== previousWorker, 'the deliberate isolation worker update must change the script');
     // Establish the current isolation-only fixture policy before opening the
     // candidate. This suite's HTML/network faults intentionally bypass shell
     // caching; the offline suite separately exercises waiting production updates.
@@ -104,6 +108,7 @@ try {
       assert.equal(await evaluate('return (await getDB()).getStorageMode();'), null);
       faults[fault] = '';
       faults.build = 'previous';
+      assert.ok(await checkIsolationWorker() === candidateWorker, 'reopening the previous build must keep the updated isolation worker');
       await api('/refresh', {}); await ready();
       assert.deepEqual(await evaluate('const db=await getDB();return {beans:await db.getBeans(),sessions:await db.getBrewSessions()};'), {beans:seeded.beans,sessions:seeded.sessions}, `${fault} ${failure} keeps the previous build working`);
       await evaluate('await (await getDB()).closeDB();');

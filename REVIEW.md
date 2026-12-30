@@ -206,3 +206,14 @@ Two reviewers who wrote none of it worked independently and both **approve** `7a
   the older rounding of newly typed 16-17 digit numbers.
 
 This is code-review approval, not Safari, full-suite or deployment approval.
+
+### 2026-12-30 · Implementer handoff for the Firefox stall
+
+The open investigation in [REV-20261230-06 §3](docs/reviews/REV-20261230-06.md#3-firefox-startup-stall-assessment)
+is **implemented; awaiting reviewer recheck** in uncommitted tests/fixture-server.mjs and
+tests/bean-upgrade.mjs. The fixture changed the service worker on rollback, aborting an
+in-flight Wasm response in Firefox. The new assertion checks the deliberate worker change
+and stable bytes on rollback. The F9 classification and nonzero exit remain intact.
+[Stage 81](PLAN.md#stage-81-keep-the-upgrade-fixtures-isolation-worker-stable) records
+the Firefox self-check, controls and remaining gaps. This does not classify every earlier
+timeout or establish Safari behavior.

@@ -11,9 +11,12 @@ Open test items after 2026-12-30 (Safari 27.3.1, macOS).
   the status `ready`, which stays `preparing` while Safari holds that update. The test no
   longer waits for it, but the corrected step has not run in Safari.
   Reproduce: `uv run npm test -- --only offline-safari,offline-opfs-safari`
-- **UNSTABLE upgrade suites in Firefox**: startup sometimes stalls while the database worker
-  loads, before any storage code runs. Also seen in released builds; cause unknown. One reload
-  opened all records. The harness reports such a run as unstable and exits nonzero.
+
+Resolved in the Stage 81 Firefox self-check (uncommitted): the upgrade fixture repeatedly
+replaced the isolation service worker and interrupted Wasm downloads. The worker now changes
+only at the deliberate upgrade. A slowed transfer reproduced 9 stalls in 10 starts before
+the fix and none in 10 after. The legacy checks passed on OPFS and IndexedDB. Any recurrence
+still makes the suite unstable and the harness exit nonzero.
 
 Resolved in Safari at `7f3878a`: `review-opfs-safari` passed in full, and the page-return check
 passed on IndexedDB with `restored: true` for leaving while open and while starting.

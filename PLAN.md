@@ -4501,3 +4501,40 @@ Findings, commits and regressions are listed in [REVIEW.md](REVIEW.md).
 - `test:inventory`, `test:harness` (11/11) and `tests/engine-stall.test.mjs` (4/4) passed.
 - The logged stalls all had one worker that never loaded, before any storage or upgrade code
   ran. Their cause is still unknown. Safari is unverified.
+
+## Stage 81: Keep the Upgrade Fixture’s Isolation Worker Stable
+
+- [x] **Status:** Implemented 2026-12-30. Firefox self-check passed. Awaiting independent recheck.
+
+### Goal
+
+Prevent an incidental service worker replacement from interrupting DuckDB's Wasm download
+while the upgrade suite alternates between historical and candidate app builds.
+
+### Tasks
+
+1. [x] Trace the worker, network body and controller changes through an actual Firefox stall.
+2. [x] Version the isolation script separately from app selection in tests/fixture-server.mjs.
+3. [x] Assert in tests/bean-upgrade.mjs that the intended upgrade changes the script and
+   subsequent returns to the previous app preserve its bytes.
+
+### Acceptance Criteria (Stage 81 Gate)
+
+- Reproduce the interruption in Firefox and demonstrate the effect of immediate activation
+  in a single page without storage, previous failures or WebDriver.
+- The previous fixture fails the new assertion. The fixed fixture finishes both the normal
+  and slowed trials without a stall. Preserve failure injection and unstable reporting.
+- Check populated legacy upgrades on OPFS and IndexedDB, old backups, reloads and recovery.
+
+### Verification notes (2026-12-30, implementer self-check)
+
+- Headless Firefox 162.0, synthetic data. Original fixture versus fixed, normal speed
+  1/160 stalls versus 0/160. Pausing the Wasm response for 1,250 ms after 512 KiB gave
+  9/10 versus 0/10. Each of the nine controller changes coincided with AbortError.
+  With a single page, immediate replacement aborted the transfer. A waiting update and
+  an unchanged script both completed. Local traces and commands are in .cache/stall/report.md.
+- The rollback assertion failed on the original server. The legacy 2ccf66c upgrade checks
+  passed on both backends using prebuilt fixtures. The 3aab895 OPFS upgrade passed through
+  the registered script. Build, test inventory and 15 engine-stall and harness checks passed.
+- Test-only change. The production worker waits for open clients during normal updates.
+  Safari, physical devices, the deployed host and the full suite were not checked here.

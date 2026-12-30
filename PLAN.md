@@ -4479,4 +4479,5 @@ Findings, commits and regressions are listed in [REVIEW.md](REVIEW.md).
 - The new checks fail without the fixes for 06-F1 and 05-F1. Disabling each of 11 import
   checks in turn was noticed by an invalid backup fixture made for it. A missing ID is also
   rejected by the duplicate check, so that fixture cannot tell the two apart.
-- Not rerun after these fixes: `production`, `db-firefox-mvp`, `offline`. Safari is unverified.
+- `production`, `db-firefox-mvp` and `offline` passed at `0b6995a`
+  (`2026-12-30T17-16-40.865Z-1094`). Safari is unverified.

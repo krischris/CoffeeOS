@@ -54,10 +54,10 @@ the user can choose to let the backup win instead. See the ticket
   40 or more sessions. The reports list the remaining, smaller leads.
 - Known limit: a first launch killed inside DuckDB's initial header write (a 4,096-byte
   file) is still refused, because it cannot be told apart from damage.
-- Open: in the Firefox upgrade tests, a start that follows several failed ones sometimes stops
+- Explained and fixed in Stage 81 (see the end of this file): in the Firefox upgrade tests, a start that follows several failed ones sometimes stops
   at "Loading the database worker and Wasm". Seen in `2ccf66c`, `3aab895`, the unchanged
   `7f3878a` suite and the current build. After 120 s the app shows its reload message, and a
-  reload opened every record. The cause is unknown, and that code is unchanged since `7f3878a`.
+  reload opened every record. That code is unchanged since `7f3878a`.
   The upgrade suites now report such a run as unstable and log its state before the reload.
 - Open, older than this change: a newly typed measurement with 16 or 17 digits can be stored
   one unit off in its last digit, because the engine can bind it that way. A correction that
@@ -210,10 +210,23 @@ This is code-review approval, not Safari, full-suite or deployment approval.
 ### 2026-12-30 · Implementer handoff for the Firefox stall
 
 The open investigation in [REV-20261230-06 §3](docs/reviews/REV-20261230-06.md#3-firefox-startup-stall-assessment)
-is **implemented; awaiting reviewer recheck** in uncommitted tests/fixture-server.mjs and
-tests/bean-upgrade.mjs. The fixture changed the service worker on rollback, aborting an
+is fixed in tests/fixture-server.mjs and tests/bean-upgrade.mjs (`76962df`, written by
+GPT-6.3 Astra). The fixture changed the service worker on rollback, aborting an
 in-flight Wasm response in Firefox. The new assertion checks the deliberate worker change
 and stable bytes on rollback. The F9 classification and nonzero exit remain intact.
 [Stage 81](PLAN.md#stage-81-keep-the-upgrade-fixtures-isolation-worker-stable) records
 the Firefox self-check, controls and remaining gaps. This does not classify every earlier
 timeout or establish Safari behavior.
+
+**Independent review, 2026-12-30 (Claude Opus 5.6, code and logs only): approved at
+`76962df57799831daaff52ed6519daf3c7ac3550`.** No blocking findings. The recounted logs match the
+report. The slowed runs (9/10 before, 0/10 after), the traces and the single-page control
+support the cause; 1/160 against 0/160 alone would not. Open, not blocking:
+
+- **P3:** a genuinely interrupted engine download in the app leaves startup waiting up to 120
+  seconds for an error, because DuckDB does not report the failure. Saved data is not touched
+  and Reload is offered after about 10 seconds. Suggested: report the worker's unhandled
+  rejection as a normal worker error.
+- The full Firefox upgrade matrix has not been repeated with the fix.
+- Rolling the site back to a release from before offline support would replace the active
+  service worker immediately, so avoid that.

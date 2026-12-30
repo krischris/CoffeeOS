@@ -4380,8 +4380,8 @@ with Back never overwrites records saved in the meantime. Safari tests cover bot
 
 ## Stage 80: The Latest Edit Wins When Merging
 
-- [ ] **Status:** Implemented 2026-12-30 and approved by two independent reviewers at
-  `7ae5e1c`. Not run in Safari.
+- [x] **Status:** Completed 2026-12-30 and approved by two independent reviewers at
+  `7ae5e1c`. Focused Safari suites passed at `ac68d71`; `TESTS.md` lists those not run.
 
 ### Goal
 
@@ -4504,7 +4504,7 @@ Findings, commits and regressions are listed in [REVIEW.md](REVIEW.md).
 
 ## Stage 81: Keep the Upgrade Fixture’s Isolation Worker Stable
 
-- [x] **Status:** Implemented 2026-12-30. Firefox self-check passed. Awaiting independent recheck.
+- [x] **Status:** Completed 2026-12-30 and approved by an independent reviewer at `76962df`.
 
 ### Goal
 

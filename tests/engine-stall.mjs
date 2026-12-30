@@ -1,6 +1,6 @@
-// Firefox now and then never loads the database worker after the many failed starts and
-// closed pages of the upgrade suite, in released builds and in the current one. Only that
-// case may reload. Migration, WAL recovery and every other timeout stay failures.
+// If the Wasm download is interrupted, DuckDB never answers the page and startup waits. The
+// upgrade fixture used to cause this by replacing its service worker (Stage 81). Only a first
+// worker that never loaded may reload. Migration, WAL recovery and every other timeout stay failures.
 const workerPhase = 'Loading the database worker and Wasm';
 export const unstableExitCode = 75;
 

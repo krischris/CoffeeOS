@@ -35,6 +35,7 @@ even when a later fix is signed off.
 | REV-20261230-04 follow-up · 2026-12-30 · Claude (Opus 5.6) | 2b45513a676e05de2df430eb82af9cf5815e65b7 | 2e626bd3878e9d8f820ed36d6295cdac613eb095 | Independent committed range, complete; partial simulation of the replace operation. | F1 found at c79bd75, resolved at 2e626bd; signed off without Safari evidence | [Report](docs/reviews/REV-20261230-04.md) |
 | REV-20261230-05 · 2026-12-30 · Claude (Opus 5.6) | 7f3878ae56cd88de7767f935277d6c5932fbb317 | 7ae5e1c0b92f3ff56c965154c0b1049fbf8abec3 | Independent committed range (Stage 80), reviewed at baeb45e and rechecked at c059695 and 7ae5e1c. No browser run. The earlier coverage gap remains. | Two P3 findings, resolved; signed off without Safari evidence | [Report](docs/reviews/REV-20261230-05.md) |
 | REV-20261230-06 · 2026-12-30 · Codex (GPT-6.3 Astra) | 7f3878ae56cd88de7767f935277d6c5932fbb317 | 7ae5e1c0b92f3ff56c965154c0b1049fbf8abec3 | Independent committed range (Stage 80), reviewed at baeb45e and rechecked at c059695 and 7ae5e1c. No browser run. The earlier coverage gap remains. | Nine findings: seven resolved, two accepted; signed off without Safari evidence | [Report](docs/reviews/REV-20261230-06.md) |
+| Firefox stall fix · 2026-12-30 · Claude (Opus 5.6) | ac68d714d042998c62ff20b7c42406a4651d613b | 76962df57799831daaff52ed6519daf3c7ac3550 | Independent review of one test-only commit (Stage 81), from code and logs. The earlier coverage gap remains. | No blocking findings; signed off | [Review](REVIEW.md) |
 
 ## Legacy boundary evidence
 

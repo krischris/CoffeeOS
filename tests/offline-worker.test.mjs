@@ -41,9 +41,9 @@ function fakeCaches() {
 }
 
 /** `respond(path)` may override a response; returning undefined serves the build. */
-function start(build, storage, { respond = () => undefined, wasm = WebAssembly, timeScale = 1 } = {}) {
+function start(build, storage, { respond = () => undefined, wasm = WebAssembly, timeScale = 1, registration = {} } = {}) {
   const listeners = {}, requests = [], load = { active: 0, peak: 0 };
-  const self = { registration: { scope }, clients: { claim: async () => {} }, skipWaiting() {}, addEventListener: (type, listener) => { listeners[type] = listener; } };
+  const self = { registration: Object.assign(registration, { scope }), clients: { claim: async () => {} }, skipWaiting() {}, addEventListener: (type, listener) => { listeners[type] = listener; } };
   const fetch = async request => {
     const path = request.url.slice(scope.length);
     requests.push(path);
@@ -173,4 +173,93 @@ test('slow downloads finish; stalled downloads fail', async () => {
   await assert.rejects(start(build, other, { timeScale: 1 / 200, respond: (path, request) => path === 'assets/eh.wasm' ? stalled(request) : undefined }).install(), { name: 'TimeoutError' });
   assert.ok(!saved(other, build).includes('assets/eh.wasm'));
   assert.ok(!saved(other, build).includes('.offline-ready'));
+});
+
+/** Pause `build`'s install at index.html, with its other files already saved. */
+function pausedInstall(build, storage) {
+  let release, reached;
+  const paused = new Promise(done => { reached = done; }), gate = new Promise(done => { release = done; });
+  const worker = start(build, storage, { respond: async path => { if (path === 'index.html') { reached(); await gate; } } });
+  const installed = worker.install();
+  installed.catch(() => {});
+  return { worker, installed, paused, release };
+}
+
+// Closing the last window activates a waiting update while a newer one downloads.
+test('activating an update keeps a newer update that is still installing', async () => {
+  const storage = fakeCaches(), first = makeBuild('one'), waiting = makeBuild('two'), newest = makeBuild('three');
+  await start(first, storage).install();
+  const registration = {}, update = start(waiting, storage, { registration });
+  await update.install();
+  const next = pausedInstall(newest, storage);
+  await next.paused;
+  registration.installing = {};
+  await update.activate();
+  next.release(); await next.installed;
+  assert.deepEqual(saved(storage, newest), complete(newest));
+  assert.equal(await next.worker.status(), true);
+  await next.worker.activate();
+  assert.deepEqual([...storage.stores.keys()].sort(), [waiting.name, newest.name].sort(), 'the next activation prunes again');
+});
+
+test('an install fails and can be retried if its shell was removed meanwhile', async () => {
+  // Workers released before this fix still prune installing updates.
+  const storage = fakeCaches(), first = makeBuild('one'), next = makeBuild('two');
+  await start(first, storage).install();
+  const update = pausedInstall(next, storage);
+  await update.paused;
+  await storage.api.delete(next.name);
+  update.release();
+  await assert.rejects(update.installed, /removed/);
+  assert.deepEqual(saved(storage, first), complete(first));
+  const retry = start(next, storage);
+  await retry.install();
+  assert.deepEqual(saved(storage, next), complete(next));
+  assert.equal(await retry.status(), true);
+});
+
+/** Page half of the script on a host without isolation headers. */
+async function openPage(session, { controller = null, active = { state: 'activated' }, storageDenied = false } = {}) {
+  const listeners = {}, page = { reloads: 0, started: false };
+  const registration = { active, installing: null, waiting: null, addEventListener() {} };
+  const window = { crossOriginIsolated: false, isSecureContext: true, dispatchEvent() {}, location: { reload() { page.reloads++; } } };
+  const sessionStorage = { getItem: key => session.get(key) ?? null, removeItem: key => session.delete(key),
+    setItem(key, value) { if (storageDenied) throw new DOMException('denied', 'SecurityError'); session.set(key, value); } };
+  const navigator = { serviceWorker: { controller, register: async () => registration, addEventListener: (type, listener) => { listeners[type] = listener; } } };
+  new Function('window', 'navigator', 'sessionStorage', 'document', 'CustomEvent', 'MessageChannel', 'setTimeout', makeBuild('one').worker)(
+    window, navigator, sessionStorage, { currentScript: { src: scope + 'coi-serviceworker.js' } }, class {}, class { port1 = { close() {} }; port2 = {}; }, () => 0);
+  window.coffeeosOfflineStartup.then(() => { page.started = true; });
+  page.settle = () => new Promise(done => setTimeout(done, 5));
+  page.controllerChange = async () => { listeners.controllerchange(); await page.settle(); };
+  page.state = () => window.coffeeosOffline.state;
+  await page.settle();
+  return page;
+}
+
+test('a hard reload, which bypasses the worker, restores isolation with one reload', async () => {
+  const session = new Map();
+  const page = await openPage(session);
+  assert.equal(page.reloads, 1);
+  assert.equal(page.started, false, 'storage stays closed until the reload');
+  // Still not isolated afterwards: report it and start, never loop.
+  const again = await openPage(session);
+  assert.equal(again.reloads, 0);
+  assert.equal(again.state(), 'unavailable');
+  assert.equal(again.started, true);
+  const denied = await openPage(new Map(), { storageDenied: true });
+  assert.equal(denied.reloads, 0);
+  assert.equal(denied.started, true);
+});
+
+test('a first install still waits for activation and reloads once', async () => {
+  const installing = await openPage(new Map(), { active: null });
+  assert.equal(installing.reloads, 0);
+  assert.equal(installing.started, false);
+  await installing.controllerChange();
+  assert.equal(installing.reloads, 1);
+  // The worker can take control while the requested reload is still pending.
+  const activating = await openPage(new Map(), { active: { state: 'activating' } });
+  await activating.controllerChange();
+  assert.equal(activating.reloads, 1);
+  assert.equal(activating.started, false, 'a pending reload must not open storage');
 });

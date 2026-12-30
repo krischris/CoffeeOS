@@ -15,6 +15,7 @@ const source = resolve(root, 'candidate-source');
 const indexPath = resolve(source, 'index.html');
 const index = (await readFile(indexPath, 'utf8')).replace('<head>', `<head><script>
   window.__offlineWorkerErrors=[];
+  if(sessionStorage.getItem('offline-test-loads')!==null)sessionStorage.setItem('offline-test-loads',sessionStorage.getItem('offline-test-loads')+','+(navigator.serviceWorker?.controller?'controlled':'bypassed'));
   const OfflineRealWorker=Worker;
   window.Worker=class extends OfflineRealWorker {constructor(url,options){super(url,options);this.addEventListener('error',event=>window.__offlineWorkerErrors.push({url:String(url),message:event.message,filename:event.filename}));}};
   if(sessionStorage.getItem('offline-test-storage-failure')) {
@@ -31,6 +32,8 @@ await writeFile(indexPath, index);
 build('candidate');
 await writeFile(indexPath, index.replace('<head>', '<head><meta name="offline-test-build" content="next">'));
 build('offline-next');
+await writeFile(indexPath, index.replace('<head>', '<head><meta name="offline-test-build" content="race">'));
+build('offline-race');
 // An unchanged engine is reused, so faults target a file every update downloads.
 const quotaPoint = 'const reader = response.body.getReader();';
 assert.ok(worker.includes(quotaPoint), 'quota fault needs its injection point');
@@ -42,7 +45,7 @@ await writeFile(workerPath, worker);
 
 const releasedRef = '3aab895';
 const manifests = {};
-for (const name of ['candidate', 'offline-next', 'offline-quota']) {
+for (const name of ['candidate', 'offline-next', 'offline-race', 'offline-quota']) {
   const text = await readFile(resolve(root, name, 'coi-serviceworker.js'), 'utf8');
   manifests[name] = JSON.parse(text.match(/^const offlineBuild = (.+);$/m)[1]);
 }
@@ -58,6 +61,7 @@ for (const name of ['candidate', 'offline-next', 'offline-quota']) {
 }
 const prefix = '/CoffeeOS/';
 let served = 'previous', offline = false, failedAsset = '', failedKind = '', blocked = 0;
+let heldDownload = null;
 const workerRequests = [];
 const downloads = [];
 const mode = process.env.TEST_STORAGE_MODE ?? (process.env.TEST_FIREFOX ? 'opfs' : 'indexeddb');
@@ -70,6 +74,7 @@ const respond = async (req, res) => {
     const path = url.pathname.slice(prefix.length) || 'index.html';
     if (path.includes('.worker-') || path.endsWith('.wasm')) workerRequests.push({ path, served, destination: req.headers['sec-fetch-dest'] });
     downloads.push(path);
+    if (heldDownload && served === 'offline-race' && path === 'index.html') { heldDownload.reached = true; await heldDownload.gate; }
     if (path.includes('..')) { res.writeHead(400).end(); return; }
     if (path === failedAsset) {
       if (failedKind === 'network') { req.socket.destroy(); return; }
@@ -388,6 +393,47 @@ try {
   assert.deepEqual(await state(), releasedState);
   assert.equal(await evaluate('return window.__testDB.getStorageMode();'), mode);
   assert.deepEqual((await cacheKeys()).sort(), [releaseShell('candidate'), releaseShell('released')].sort());
+  // A hard reload bypasses the worker, so this headerless host sends no isolation.
+  offline = false; served = 'candidate';
+  if (process.env.TEST_FIREFOX) {
+    await evaluate(`await window.__testDB.closeDB();sessionStorage.setItem('offline-test-loads','');`);
+    await sync('setTimeout(() => location.reload(true), 0);');
+    // Between the two loads the tab can briefly hold a blank page without storage.
+    await wait(`(() => { try { return sessionStorage.getItem('offline-test-loads').split(',').length >= 3; } catch { return false; } })()`);
+    await ready();
+    assert.equal(await sync(`return sessionStorage.getItem('offline-test-loads');`), ',bypassed,controlled', 'one automatic reload restores isolation');
+    await wait(`window.coffeeosOffline?.state==='ready'`);
+    assert.deepEqual(await state(), releasedState);
+    assert.equal(await evaluate('return window.__testDB.getStorageMode();'), mode);
+    console.log('PASS hard reload restores isolation with one automatic reload and keeps records and backend');
+  }
+  // Close the last window while one update waits and a newer one still downloads.
+  served = 'offline-next';
+  await evaluate('const reg=await navigator.serviceWorker.getRegistration();await reg.update();');
+  assert.equal((await updateState()).state, 'installed');
+  served = 'offline-race';
+  let releaseDownload;
+  heldDownload = { reached: false, gate: new Promise(done => { releaseDownload = done; }) };
+  await evaluate('const reg=await navigator.serviceWorker.getRegistration();await reg.update();');
+  for (let i = 0; i < 100 && !heldDownload.reached; i++) await new Promise(done => setTimeout(done, 100));
+  assert.ok(heldDownload.reached, 'the newer update is downloading');
+  await coldLaunch(release);
+  await wait(`document.querySelector('meta[name="offline-test-build"]')?.content==='next'`);
+  const during = { installing: await evaluate('return Boolean((await navigator.serviceWorker.getRegistration()).installing);'), keys: await cacheKeys() };
+  console.log('Newer update after the waiting one activated', during);
+  assert.ok(!during.installing || during.keys.includes(releaseShell('offline-race')), 'activation keeps the shell of an installing update');
+  releaseDownload(); heldDownload = null;
+  await evaluate('const reg=await navigator.serviceWorker.getRegistration();await reg.update();');
+  assert.equal((await updateState()).state, 'installed');
+  await coldLaunch(release);
+  await wait(`document.querySelector('meta[name="offline-test-build"]')?.content==='race'`);
+  await wait(`window.coffeeosOffline?.state==='ready'`);
+  offline = true; await coldLaunch(release);
+  assert.equal(await sync(`return document.querySelector('meta[name="offline-test-build"]')?.content;`), 'race');
+  assert.deepEqual(await state(), releasedState);
+  assert.equal(await evaluate('return window.__testDB.getStorageMode();'), mode);
+  assert.deepEqual((await cacheKeys()).sort(), [releaseShell('offline-next'), releaseShell('offline-race')].sort());
+  console.log('PASS an update activated during a newer download keeps that download; the newer build then launches offline with exact records');
   console.log('PASS update from the released worker reuses its engine, keeps records and backend, and cold-launches offline');
   console.log('PASS first headerless online visit installs before storage opens, selects the expected backend and cold-launches offline; the other origin collection is untouched');
 } finally {

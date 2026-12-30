@@ -4202,3 +4202,48 @@ F2, F3 and F4 concern the offline worker and are not part of this stage.
 - No populated upgrade was run: storage, startup, formats and the worker are unchanged.
 - Unverified: Safari/IndexedDB, physical devices, a real slow network and live Google,
   including an upload over 1 MiB. The full suite was not run.
+
+## Stage 77: Overlapping Updates and Hard Reloads
+
+- [x] **Status:** Complete locally 2026-12-30; focused Node and headless Firefox checks
+  passed. Independent recheck, Safari and deployed-host checks remain.
+
+### Goal
+
+Fix the remaining findings of review REV-20261230-02 in the offline worker, F3 and F4,
+without changing how Stage 73 prepares, reuses and retries files.
+
+### Tasks
+
+1. [x] F3: an activating update leaves other shells alone while a newer update is
+   installing; that update prunes when it activates.
+2. [x] F3: an install fails, and the browser can retry it, if its shell was removed before
+   it finished. This also covers released workers, which still prune such shells.
+3. [x] F4: a page that bypassed an active worker through a hard reload uses the existing
+   bounded isolation reload. A pending reload never opens storage first.
+4. [x] Add Node and browser regressions.
+
+### Acceptance Criteria (Stage 77 Gate)
+
+- Closing the last window while one update waits and a newer one downloads opens the
+  waiting build, keeps the newer download, and later launches the newer build offline.
+- An update whose shell disappeared never activates; the previous shell stays complete
+  and a retry succeeds.
+- A hard reload reloads once and opens the same records on the same backend. If isolation
+  still fails, the page reports it and does not loop.
+- Stage 73 behavior, records, storage names, formats, dependencies and origin are kept.
+
+### Verification — 2026-12-30 (implementer self-check)
+
+- Before the fixes, headless Firefox/OPFS `offline-firefox` failed at both new steps: the
+  app never opened after a hard reload (`.cache/test-runs/2026-12-30T11-59-36.280Z-85085`),
+  and with only F4 fixed the installing update's shell was gone
+  (`…2026-12-30T12-03-46.797Z-89178`). Three new Node checks also failed.
+- After them `offline-firefox` passed, including updates from the pre-offline build
+  `6ec3ef8` and the released `3aab895` worker with populated records, and
+  `tests/offline-worker.test.mjs` passed 13/13.
+- `npm run build`, `test:inventory`, `test:harness` (11/11), `node-tests` and
+  `isolation-firefox` passed.
+- Unverified: Safari (its automation cannot request a hard reload, so only the overlapping
+  update step would run there), physical devices and the deployed host. The full suite
+  was not run.

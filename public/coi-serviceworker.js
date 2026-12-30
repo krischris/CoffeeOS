@@ -104,6 +104,9 @@ if (typeof window === 'undefined') {
             throw failures[0];
         }
         await cache.put(readyURL, new Response(offlineBuild.id));
+        // Another version's activation can remove this shell while it is prepared.
+        // Fail this install then, so the browser retries it, not activate without files.
+        if (!await caches.has(cacheName) || !await isComplete(await caches.open(cacheName))) throw new Error('Offline files were removed during preparation.');
     }
     self.addEventListener("install", event => {
         if (offlineBuild) event.waitUntil(prepareOffline());
@@ -115,7 +118,8 @@ if (typeof window === 'undefined') {
         if (offlineBuild) {
             // Retain the current and most recent prior complete shell. Touch only
             // this scope's static caches, never another app's caches or records.
-            try {
+            // A newer update may be filling its shell now; its activation prunes.
+            if (!self.registration.installing) try {
                 const older = (await caches.keys()).filter(name => name.startsWith(cachePrefix) && name !== cacheName);
                 const complete = [];
                 for (const name of older) if (await (await caches.open(name)).match(readyURL)) complete.push(name);
@@ -244,14 +248,16 @@ if (typeof window === 'undefined') {
             };
             // Reuse the existing isolation reload marker. Denied session storage
             // or ineffective headers must produce a recoverable state, not a loop.
+            let reloading = false;
             const reloadForIsolation = () => {
-                if (window.crossOriginIsolated !== false) return;
+                if (window.crossOriginIsolated !== false || reloading) return;
                 try {
                     if (sessionStorage.getItem('coiReloadedBySelf') === 'offline') {
                         publish('unavailable', 'Offline startup could not be enabled. Reload CoffeeOS to retry; your saved data has been kept.');
                         return;
                     }
                     sessionStorage.setItem('coiReloadedBySelf', 'offline');
+                    reloading = true;
                     window.location.reload();
                 } catch {
                     publish('unavailable', 'Reload CoffeeOS to enable offline use; your saved data has been kept.');
@@ -309,8 +315,9 @@ if (typeof window === 'undefined') {
                 });
                 void status(registration);
                 // The only automatic reload establishes isolation after the first
-                // install. Production updates never skip the waiting lifecycle.
-                if (window.crossOriginIsolated === false && registration.active && navigator.serviceWorker.controller) reloadForIsolation();
+                // install, or after a hard reload, which bypasses an active worker.
+                // Production updates never skip the waiting lifecycle.
+                if (registration.active) reloadForIsolation();
             }).catch(() => publish('unavailable', 'Offline use is unavailable. Reopen CoffeeOS while online to try again.'));
         })();
     } else {

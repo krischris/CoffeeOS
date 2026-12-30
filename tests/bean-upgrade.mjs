@@ -91,7 +91,8 @@ try {
       ...(mode === 'opfs' && predatesArchive ? [['failArchiveMigration', 'alter']] : []),
       ...(mode === 'opfs' && predatesEditTime ? [['failEditTimeMigration', 'alter']] : []),
     ];
-    for (const [fault, failure] of injected) {
+    // The upgrade stops, and the previous build still opens every record it had.
+    const failUpgrade = async (fault, failure) => {
       faults[fault] = failure;
       await api('/url', {url:base});
       await waitFor(`document.querySelector('.startup-status[role="alert"]')`).catch(async error => {
@@ -103,8 +104,8 @@ try {
       faults[fault] = '';
       faults.build = 'previous';
       await api('/refresh', {});
-      // The oldest release waits forever if its engine fails to start, which happens now and
-      // then right after the failed page closes. As its user would, reload once.
+      // In Firefox a released build's engine now and then does not start right after the
+      // failed page closes (seen with 2ccf66c and 3aab895). As its user would, reload once.
       await ready().catch(async error => {
         if (!error.message.startsWith('Startup timed out')) throw error;
         console.log('Previous build did not start; reloading it once after', fault, failure);
@@ -114,6 +115,31 @@ try {
       await evaluate('await (await getDB()).closeDB();');
       await api('/url', {url:'about:blank'});
       faults.build = 'candidate';
+    };
+    for (const [fault, failure] of injected) await failUpgrade(fault, failure);
+    // REV-20261230-06-F1: records saved in the previous build after a failed attempt need a
+    // recovery copy of their own; earlier copies stay, and unchanged retries add none.
+    const originalBackup = seeded.backups[1];
+    const migrationCopies = () => evaluate(`const db=await getDB();
+      const store=await new Promise((resolve,reject)=>{const r=indexedDB.open('coffeos-snapshots',1);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+      const records=store.transaction('snapshots').objectStore('snapshots'),all=request=>new Promise((resolve,reject)=>{request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);});
+      const range=IDBKeyRange.bound('schema-v','schema-v\uffff'),[keys,values]=await Promise.all([all(records.getAllKeys(range)),all(records.getAll(range))]);store.close();
+      const result={};for(const [i,key] of keys.entries())result[key]=await db.hashBackupContents(values[i]).catch(()=>null);return result;`);
+    if (predatesEditTime) {
+      const afterCopies = mode === 'opfs' ? ['failEditTimeMigration', 'alter'] : ['failAfterCopies', 'stop'];
+      if (mode !== 'opfs') await failUpgrade(...afterCopies);
+      faults.build = 'previous';
+      await api('/url', {url:base}); await ready();
+      Object.assign(seeded, await evaluate(`const db=await getDB();
+        const bean=await db.addBean({name:'Saved after a failed upgrade'});
+        await db.addBrewSession({bean_id:bean.id,dose_g:16.1234567890123,water_g:null,time_str:null,temp_c:null,grind_um:null,comment:'Between attempts',yield_g:null,tds_pct:null,extraction_pct:null});
+        const backups=[];for(const format of ['csv','parquet'])backups.push((await db.exportData(format,false)).map((f,i)=>({target:i?'brew_sessions':'beans',name:f.name,data:Array.from(f.data)})));
+        const result={backups,beans:await db.getBeans(),sessions:await db.getBrewSessions()};await db.closeDB();return result;`));
+      await api('/url', {url:'about:blank'});
+      faults.build = 'candidate';
+      await failUpgrade('failEditTimeMigration', 'copy');
+      await failUpgrade(...afterCopies);
+      await failUpgrade(...afterCopies);
     }
     faults.failPhotoMigration = faults.failArchiveMigration = faults.failEditTimeMigration = '';
     // REV-20261230-01-F1: closing the tab after the ALTER commit leaves it in the WAL,
@@ -165,15 +191,15 @@ try {
         return [await db.hashBackupContents((await db.captureDriveSnapshot()).snapshot.data),await db.hashBackupContents({beans:new Uint8Array(files[0].data),brew_sessions:new Uint8Array(files[1].data)})];`);
       if(convertsJPEG) assert.notEqual(hashes[0],hashes[1],'explicit JPEG conversion changes only photo representation');
       else assert.equal(hashes[0],hashes[1],'recent-build content fingerprint is unchanged');
-      // The immutable pre-archive copy holds the collection exactly as the previous build left it.
-      const migrationCopy=key=>evaluate(`const db=await getDB();
-        const store=await new Promise((resolve,reject)=>{const r=indexedDB.open('coffeos-snapshots',1);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
-        const record=await new Promise((resolve,reject)=>{const r=store.transaction('snapshots').objectStore('snapshots').get('${key}');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
-        store.close();return record?await db.hashBackupContents(record):null;`);
-      const archiveRecovery=await migrationCopy('schema-v3-before-archive');
-      assert.equal(await migrationCopy('schema-v4-before-edit-time'),predatesEditTime?hashes[1]:null,'schema-v4-before-edit-time retains the pre-upgrade collection, only when needed');
-      if(predatesArchive) assert.equal(archiveRecovery,hashes[1],'schema-v3-before-archive retains the pre-upgrade collection');
-      else assert.equal(archiveRecovery,null,'a build that already has archived beans needs no archive recovery copy');
+      // Immutable copies hold the collection exactly as the previous build left it each time.
+      const copies=await migrationCopies(),original=await evaluate(`const files=${JSON.stringify(originalBackup)};return (await getDB()).hashBackupContents({beans:new Uint8Array(files[0].data),brew_sessions:new Uint8Array(files[1].data)});`);
+      assert.equal(copies['schema-v4-before-edit-time']??null,predatesEditTime?original:null,'schema-v4-before-edit-time retains the first pre-upgrade collection, only when needed');
+      if(predatesArchive) assert.equal(copies['schema-v3-before-archive'],original,'schema-v3-before-archive retains the first pre-upgrade collection');
+      else assert.equal(copies['schema-v3-before-archive'],undefined,'a build that already has archived beans needs no archive recovery copy');
+      const later=Object.keys(copies).filter(key=>/:/.test(key));
+      assert.deepEqual(later.map(key=>copies[key]),predatesEditTime?[hashes[1]]:[],'one later copy holds what the previous build saved between attempts');
+    } else {
+      assert.equal(Object.keys(await migrationCopies()).filter(key=>/:/.test(key)).length,1,'one later copy after changes in the previous build');
     }
     // Old backups have no known edit times. By default they leave this device as it is.
     // An override shows their photos again; without photo columns, photos stay.

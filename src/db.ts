@@ -120,14 +120,15 @@ function readRecord<T>(store: IDBDatabase, key: string): Promise<T | undefined> 
   });
 }
 
-function storeRecord(store: IDBDatabase, key: string, value: unknown): Promise<void> {
+/** `add` refuses to replace an existing record. */
+function storeRecord(store: IDBDatabase, key: string, value: unknown, method: 'put' | 'add' = 'put'): Promise<void> {
   return new Promise((resolve, reject) => {
     const transaction = store.transaction('snapshots', 'readwrite');
     transaction.oncomplete = () => resolve();
     transaction.onabort = () => reject(transaction.error ?? new Error('Could not save coffee data.'));
     transaction.onerror = () => { /* onabort reports the final transaction failure. */ };
     // Both tables belong to a single atomic record, so references stay consistent.
-    transaction.objectStore('snapshots').put(value, key);
+    transaction.objectStore('snapshots')[method](value, key);
   });
 }
 
@@ -145,6 +146,26 @@ function hasNoRecords(store: IDBDatabase): Promise<boolean> {
 async function snapshotTables(state: Database, key = snapshotKey): Promise<void> {
   if (!state.snapshots) return;
   await storeRecord(state.snapshots, key, await captureTables(state));
+}
+
+const sameBytes = (left: Uint8Array, right: Uint8Array) => left.length === right.length && left.every((byte, index) => byte === right[index]);
+
+/** Keep the collection as it is before a schema upgrade. Copies are never replaced. A copy
+ * from an earlier attempt can miss records saved since in the previous release, so unless
+ * one holds exactly the current tables, another is added under `<key>:<random UUID>`. */
+async function retainSchemaRecovery(store: IDBDatabase, keys: string[], current: Snapshot): Promise<void> {
+  let kept = false;
+  for (const key of keys) {
+    if (await readRecord(store, key) !== undefined) continue;
+    await storeRecord(store, key, current, 'add');
+    kept = true;
+  }
+  const copies = kept ? [] : (await Promise.all(keys.map(key => listKeys(store, `${key}:`)))).flat().concat(keys);
+  for (const name of copies) {
+    const copy: Snapshot | undefined = await readRecord<Snapshot>(store, name);
+    kept ||= tables.every(table => sameBytes(copy![table], current[table]));
+  }
+  if (!kept) await storeRecord(store, `${keys.at(-1)}:${crypto.randomUUID()}`, current, 'add');
 }
 
 async function captureTables(state: Database): Promise<Snapshot> {
@@ -429,36 +450,29 @@ async function initializeEngine(snapshots: IDBDatabase | null, snapshot: Snapsho
       // A damaged snapshot is an initialization error, never silently replaced by empty tables.
       restored = await restoreSnapshot(state, snapshot);
     }
-    // Schema v2: retain an immutable v1 recovery snapshot before the additive migration.
-    // For IndexedDB the original Parquet record is retained before any future write.
     const columns: TableColumns = { beans: [], brew_sessions: [] };
     for (const table of tables) columns[table] = (await queryRows<{ name: string }>(connection, `PRAGMA table_info(${table})`)).map(column => column.name);
     startupPhase = 'Checking database compatibility';
-    const recoveryKey = 'schema-v1-before-photos';
-    if (snapshots && await readRecord(snapshots, recoveryKey) === undefined) {
-      if (storage === 'indexeddb' && snapshot) await storeRecord(snapshots, recoveryKey, snapshot);
-      else if (!columns.beans.includes('photo_jpeg')) {
-        await snapshotTables({ ...state, snapshots }, recoveryKey);
-      }
-    }
-    // Schema v3 adds WebP without changing the JPEG field's meaning; v4 appends
-    // archived_at, where NULL keeps every existing bean active; v5 appends updated_at
-    // to both tables, where NULL keeps every existing edit time unknown. Retain each
-    // original snapshot before any ALTER or future IndexedDB write. Every copy is durable
+    // Schema v2 adds JPEG photos. v3 adds WebP without changing the JPEG field's meaning; v4
+    // appends archived_at, where NULL keeps every existing bean active; v5 appends updated_at
+    // to both tables, where NULL keeps every existing edit time unknown. Retain the original
+    // tables before any ALTER or future IndexedDB write. Every copy is durable
     // before the first ALTER, and all pending ALTERs commit together: a failed copy
     // or ALTER leaves the entry schema, which the release being upgraded from opens.
     const stored = restored ?? columns;
-    for (const [present, key, feature] of [
+    const pending = ([
+      [stored.beans.includes('photo_jpeg'), 'schema-v1-before-photos', 'Photo support'],
       [stored.beans.includes('photo_webp'), 'schema-v2-before-webp', 'WebP photo support'],
       [stored.beans.includes('archived_at'), 'schema-v3-before-archive', 'Archived bean support'],
       [tables.every(table => stored[table].includes('updated_at')), 'schema-v4-before-edit-time', 'Keeping the latest edit'],
-    ] as const) {
-      if (present) continue;
-      if (!snapshots) throw new DatabaseStartupError(`${feature} needs a recovery copy. Restore storage access and reload; your saved data has been kept.`);
-      if (await readRecord(snapshots, key) === undefined) {
-        if (storage === 'indexeddb' && snapshot) await storeRecord(snapshots, key, snapshot);
-        else await snapshotTables({ ...state, snapshots }, key);
-      }
+    ] as const).filter(([present]) => !present);
+    if (pending.length) {
+      if (!snapshots) throw new DatabaseStartupError(`${pending[0]![2]} needs a recovery copy. Restore storage access and reload; your saved data has been kept.`);
+      await retainSchemaRecovery(snapshots, pending.map(([, key]) => key), storage === 'indexeddb' && snapshot ? snapshot : await captureTables(state));
+    }
+    // IndexedDB collections have always kept their first restored snapshot under this key.
+    if (storage === 'indexeddb' && snapshots && snapshot && await readRecord(snapshots, 'schema-v1-before-photos') === undefined) {
+      await storeRecord(snapshots, 'schema-v1-before-photos', snapshot, 'add');
     }
     const additions = tables.flatMap(table => Object.entries(ioSchema[table])
       .filter(([name]) => !columns[table].includes(name)).map(([name, type]) => `${table} ADD COLUMN ${name} ${type}`));

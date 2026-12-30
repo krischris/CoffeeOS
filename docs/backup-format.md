@@ -444,7 +444,10 @@ choose **Override with backup**.
 
 Internal database schema v5 adds both columns while accepting existing v1–v4 storage. It
 follows format 5's upgrade procedure: `schema-v4-before-edit-time` retains an immutable copy
-of the original tables, every pending copy is stored before the first `ALTER`, and all
+of the original tables. If an earlier attempt failed and records were saved in the previous
+release since, the first copy stays and another is added under
+`schema-v4-before-edit-time:<random UUID>`; unchanged retries add none. The same check covers
+the older recovery keys pending in that upgrade. Every pending copy is stored before the first `ALTER`, and all
 missing columns of both tables are added in one transaction with a checkpoint directly after
 it. Existing records keep an unknown edit time. Storage identities are unchanged.
 

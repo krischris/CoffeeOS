@@ -92,7 +92,10 @@ recovery copy's content hash equals it; a previous build that already has
 
 Stage 80 introduces schema v5: nullable `updated_at` in both tables (NULL = unknown).
 It extends the same procedure with `schema-v4-before-edit-time`. Every baseline without
-edit times injects that copy's failure and, on OPFS, a failure after the last ALTER and
+edit times also saves records in the previous build between two failed attempts: the first
+copy stays unchanged, one more copy (`schema-v4-before-edit-time:<random UUID>`) holds the
+later records, further retries add none, and a failure to save it stops the upgrade. It
+injects that copy's failure and, on OPFS, a failure after the last ALTER and
 a closure before the checkpoint. Upgraded records must have no known edit time. Old
 CSV/Parquet exports are imported twice: by default they change nothing, and with
 "Override with backup" they show their photos again. Merge rules themselves belong to

@@ -16,6 +16,18 @@ Reviewers and test runners report findings and hand them to an implementer;
 do not fix application/test code within those tasks. A reviewer runs only basic
 checks and small bug reproductions; full-suite execution belongs to a test runner.
 
+## Committing
+
+Agents in every role are allowed and encouraged to commit their own work once it
+is done; no separate request is needed. This replaces the no-commit rules in the
+role files and the test skill. "Done" means the role's required checks have run,
+with any failures or gaps recorded.
+
+- Commit only files the role may change, and only your own changes. Stage by path:
+  other sessions may have uncommitted work in the same checkout.
+- Do not push unless the user asks: a push to `main` deploys the live site.
+- A commit is not reviewer sign-off or test acceptance.
+
 ## Test runner
 
 Read and follow the [coffeeos-tests skill](.agents/skills/coffeeos-tests/SKILL.md)

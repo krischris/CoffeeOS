@@ -54,6 +54,10 @@ the user can choose to let the backup win instead. See the ticket
   40 or more sessions. The reports list the remaining, smaller leads.
 - Known limit: a first launch killed inside DuckDB's initial header write (a 4,096-byte
   file) is still refused, because it cannot be told apart from damage.
+- Open: in the Firefox upgrade tests, a start that follows several failed ones sometimes stops
+  at "Loading the database worker and Wasm". Seen in `2ccf66c`, `3aab895`, the unchanged
+  `7f3878a` suite and the current build. After 120 s the app shows its reload message, and a
+  reload opened every record. The cause is unknown, and that code is unchanged since `7f3878a`.
 - The audits used Node probes and code traces only, without a browser. The main checkout
   changed at 12:44 through another session; REV-20261230-02 reran every probe at the
   pinned commit.
@@ -133,6 +137,20 @@ Remaining gaps:
   run by `merge-<browser>`, and `tests/bean-upgrade.mjs`. A JPEG that an earlier merge
   already stored behind a WebP stays where it is.
 - Focused results, choices and gaps are in Stage 80. Safari has not run on this change.
+
+Two reviews of `baeb45e` followed: REV-20261230-05 approved it with one finding, and
+REV-20261230-06 requested changes. The coordinator holds both reports. All fixes are
+**implemented; awaiting reviewer recheck**.
+
+| Finding | Priority | Defect | Fix and regression |
+| --- | --- | --- | --- |
+| REV-20261230-06-F1 | P2 | A retried upgrade could reuse a recovery copy without records saved in between | `fb8075c`; `tests/bean-upgrade.mjs` saves records in the previous build between failed attempts |
+| REV-20261230-06-F2 | P2 | A JPEG without image data took a bean's empty photo slot | `124a765`; `checkOldBackupMerges` in `tests/merge-checks.mjs` |
+| REV-20261230-06-F3 | P2 | Upgrading from before WebP photos causes one Drive upload | Accepted by the coordinator; documented in `ead43dd`, no code change |
+| REV-20261230-06-F4 | P2 | Every invalid backup fixture failed at the manifest check | `dd2b4bf`; `tests/backup-interoperability.py`, `tests/backups-browser.mjs` |
+| REV-20261230-06-F5 | P3 | Edit times stop at the end of year 9999 | Accepted by the coordinator; documented in `ead43dd`, no code change |
+| REV-20261230-06-F6 | P3 | Wrong guidance on archived state, photos, formats and recovery copies | `ead43dd` |
+| REV-20261230-05-F1 | P3 | Saving an imported session unchanged could alter a long number and count as an edit | `6dea7e0`, `1f8b45f`; `checkEditTimes` in `tests/merge-checks.mjs` |
 
 ## Reviewer recheck and sign-off
 

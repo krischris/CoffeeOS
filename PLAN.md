@@ -4418,13 +4418,17 @@ The ticket's criteria 1–11. Maintained coverage:
 
 - A known edit time counts as later than an unknown one, so a backup's known edit can remove a
   photo from a bean whose own edit time is unknown. The recovery copy still holds that photo.
+- A backup photo that the browser cannot decode is not added to a bean without one. If the
+  decoder itself fails, the import continues without that photo and says so.
 - A bean here with a damaged photo has a photo, so an old backup does not replace it by default.
 - Taking an edit time for an otherwise equal record also keeps a recovery copy first.
 - An override keeps a recovery copy even if it only adds records.
 - A file with neither photo column, from before photos, never changes a photo, not even with
   an override.
 - The last valid time, the end of year 9999, is a cap. Without it such a record could no longer
-  be restored from its backup.
+  be restored from its backup. Accepted as a known limit.
+- Converting old JPEG photos changed the Drive fingerprint before this stage. One new Drive
+  backup after that conversion is accepted; criterion 6 covers adding edit times.
 - Choosing other older files returns the choice to the default, because that is another import.
 - A merge that only changes an edit time makes an open draft of that record stale.
 
@@ -4439,8 +4443,8 @@ Headless Firefox on macOS, Google mocked. Runs are under `.cache/test-runs/` in 
   `2ccf66c`, never finished starting when it was reopened after an injected failure. Three
   of four repeats failed the same way. In direct runs it hung 2 of 25 times on this branch
   and 1 of 15 times with the unchanged code and tests of `7f3878a`. In the hang that was
-  followed up, one reload opened it. That release has no startup limit; the test now
-  reloads it once.
+  followed up, one reload opened it. The test now reloads the previous build once. This was
+  later seen with `3aab895` too, so it is not limited to the oldest release.
 - At `2b84e39`, run `2026-12-30T16-25-41.968Z-82285`: `merge` and all five `upgrade-*` passed,
   without needing that reload.
 - `review-firefox` **failed** at the known missing `/element` route in `session-filter`; every
@@ -4456,3 +4460,23 @@ Headless Firefox on macOS, Google mocked. Runs are under `.cache/test-runs/` in 
 - Unverified: everything in Safari on both backends (`merge`, `upgrade-*`, `review`, `backups`,
   `drive`, `offline` and the look and touch behaviour of the choice), physical iPhone/iPad,
   live Google Drive and the deployed host.
+
+### Review fixes — 2026-12-30 (REV-20261230-05 and -06; reviewer recheck pending)
+
+Findings, commits and regressions are listed in [REVIEW.md](REVIEW.md).
+
+- At `d54c2e6`, headless Firefox, run `2026-12-30T17-00-33.436Z-96381`: build, inventory,
+  `test:harness` (11/11), `merge`, `backups`, `python-roundtrip`, `photos`, `db`, `drive`,
+  `diagnostics` and all five `upgrade-*` suites passed. `upgrade-jpeg`, `-archive` and
+  `-edit-time` each needed the one reload for the current build.
+- `review-firefox` still **failed** only at the known `/element` route
+  (`2026-12-30T17-04-05.645Z-97701`). The checks after it passed as one-offs on both backends.
+- One-offs on IndexedDB: `merge` and the four pinned upgrade baselines passed; the `3046c70`
+  build needed one reload.
+- An earlier run at `ead43dd` failed `upgrade-jpeg`, `upgrade-archive` and IndexedDB `3046c70`
+  on that stalled start, and `review` because an unchanged save no longer confirmed
+  durability. The latter is fixed; the stalled start is an open item in `REVIEW.md`.
+- The new checks fail without the fixes for 06-F1 and 05-F1. Disabling each of 11 import
+  checks in turn was noticed by an invalid backup fixture made for it. A missing ID is also
+  rejected by the duplicate check, so that fixture cannot tell the two apart.
+- Not rerun after these fixes: `production`, `db-firefox-mvp`, `offline`. Safari is unverified.

@@ -481,8 +481,10 @@ changes**, the default:
 | unknown | known | The backup's record wins. |
 | unknown | unknown | This device's record stays. A bean here without any photo takes the backup's usable photo. |
 
-A usable photo is one the browser can decode. One that cannot be decoded is not added, so it
-cannot keep out a good photo from another backup. If the decoder itself fails, the photo is
+A usable photo is one the browser can decode. Both photo columns describe one photo, so only
+the one the app shows counts: the WebP if there is one, otherwise the JPEG. If that one cannot
+be decoded, nothing is added, not even a JPEG saved behind a WebP: the app did not show it,
+and it could keep out a good photo from another backup. The backup file still has it. If the decoder itself fails, the photo is
 not added either, nothing is marked as damaged, and a later import can add it; the review and
 the result say so. If all compared
 fields match, the record is unchanged and keeps the later known edit time. A file without the

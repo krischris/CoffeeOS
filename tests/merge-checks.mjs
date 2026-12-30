@@ -204,7 +204,8 @@ export async function checkOldBackupMerges({evaluate}) {
     const slot=async photos=>{const webpPhoto=photos.webp??null;await clear();await load([bean('slot','Backup',null,webpPhoto,photos.jpeg??null)]);return saveOld(...columns[4]);};
     const blank=await slot({jpeg:unreadable}),broken=await slot({jpeg:damaged}),good=await slot({webp}),goodJPEG=await slot({jpeg});
     // A WebP can also have a valid structure without decodable data.
-    const emptyWebP=await slot({webp:'data:image/webp;base64,'+btoa('RIFF\x18\0\0\0WEBPVP8L\x0b\0\0\0\x2f\xff\xff\xff\xff'+'\xff'.repeat(6)+'\0')});
+    const brokenWebP='data:image/webp;base64,'+btoa('RIFF\x18\0\0\0WEBPVP8L\x0b\0\0\0\x2f\xff\xff\xff\xff'+'\xff'.repeat(6)+'\0');
+    const emptyWebP=await slot({webp:brokenWebP});
     const merge=async archive=>b.confirmBackup(await b.prepareBackup(archive)),slotPhoto=async()=>shown((await rows()).beans.slot);
     const reset=async()=>{await clear();await load([bean('slot','Device',null)]);};
     for(const [bad,photo,expected] of [[blank,good,webp],[broken,goodJPEG,jpeg],[emptyWebP,good,webp]])for(const order of [[bad,photo],[photo,bad],[bad,bad,photo,bad]]){
@@ -230,6 +231,37 @@ export async function checkOldBackupMerges({evaluate}) {
     let calls=0;HTMLImageElement.prototype.decode=function(){return ++calls===1?Promise.reject(new DOMException('Busy','EncodingError')):decode.call(this);};
     try{await reset();await merge(good);}finally{HTMLImageElement.prototype.decode=decode;}
     check(await slotPhoto()===webp,'a brief decoder failure is retried');
+    // REV-20261230-06-F7: a JPEG hidden behind a WebP never stands in for it.
+    const pairOf=['one','two','three'].map(id=>bean(id,'Backup',null,webp,jpeg));
+    await clear();await load(pairOf);
+    const hidden={archive:await saveOld(...columns[5]),files:(await db.exportData('parquet')).map((file,i)=>({target:i?'brew_sessions':'beans',name:file.name,data:file.data}))};
+    const resetPair=async()=>{await clear();await load(pairOf.map(item=>bean(item.id,'Device',null)));};
+    const mergePair=async source=>source==='archive'?merge(hidden.archive):db.importData(hidden.files,{preserveLegacyPhotos:true});
+    const stored=async()=>Object.values((await rows()).beans).map(item=>[item.photo_webp,item.photo_jpeg]);
+    const empties=pairOf.map(()=>[null,null]),webpOnly=pairOf.map(()=>[webp,null]);
+    for(const source of ['archive','files']){
+      const isWebP=image=>image.src.startsWith('data:image/webp');
+      for(const [kind,failure] of [['error',()=>Promise.reject(Error('Decoder unavailable'))],['stall',()=>new Promise(()=>{})]]){
+        await resetPair();
+        // The preview is healthy; the WebP decoder fails before confirmation.
+        const prepared=source==='archive'?await b.prepareBackup(hidden.archive):null;
+        if(prepared)check(prepared.preview.beans.updated===3,'healthy preview');
+        const timer=window.setTimeout;let waits=0;
+        window.setTimeout=(run,delay,...args)=>{if(delay===10000){waits++;delay=20;}return timer(run,delay,...args);};
+        HTMLImageElement.prototype.decode=function(){return isWebP(this)?failure():decode.call(this);};
+        let result;try{result=prepared?await b.confirmBackup(prepared):await mergePair(source);if('revision' in result)result=await b.confirmBackup({...prepared,preview:result});}
+        finally{HTMLImageElement.prototype.decode=decode;window.setTimeout=timer;}
+        same([result.applied.beans.kept,result.skippedPhotos],[3,{unreadable:0,unchecked:3}],source+' '+kind+': reported as unchecked');
+        same(await stored(),empties,source+' '+kind+': no hidden photo is installed');
+        check(kind!=='stall'||waits<=2,source+': one wait per import, not per photo: '+waits);
+        await mergePair(source);same(await stored(),webpOnly,source+' '+kind+': a healthy retry adds the right photo');
+      }
+    }
+    // The WebP is conclusively damaged: still no hidden JPEG, and the slot stays free.
+    await clear();await load([bean('slot','Backup',null,brokenWebP,jpeg)]);const damagedPair=await saveOld(...columns[5]);
+    await reset();const refusedPair=await merge(damagedPair);
+    same([refusedPair.skippedPhotos,await slotPhoto()],[{unreadable:1,unchecked:0},null],'a JPEG behind a damaged WebP is not used');
+    await merge(good);check(await slotPhoto()===webp,'the slot is still free for a good photo');
     // A CSV from before photos has no photo column, so not even an override touches the photo.
     await clear();await load([bean('plain','Device',T1,webp,null,T1)]);
     const plain=[{target:'beans',name:'beans.csv',data:encode(beanKeys.slice(0,5),[bean('plain','File',null)])}];

@@ -1140,22 +1140,23 @@ export function readImportRecovery(key: string): Promise<BackupSnapshot> {
 const differs = (columns: readonly string[]) => `(${columns.map(key => `i."${key}" IS DISTINCT FROM e."${key}"`).join(' OR ')})`;
 
 /** Find the photos that beans without one may take: neither edit time is known, and this
- * browser can show the photo. A photo it cannot show would only keep out a later good one. */
+ * browser can show the photo. Both columns describe one photo, so only the one the app shows
+ * counts: a JPEG behind a WebP never stands in for it. A photo that cannot be shown leaves
+ * the bean without one, free for a good photo from another backup. */
 async function findUsablePhotos(connection: duckdb.AsyncDuckDBConnection): Promise<SkippedPhotos | null> {
-  await connection.query('CREATE TEMP TABLE incoming_usable_photos (id VARCHAR, photo_webp BOOLEAN, photo_jpeg BOOLEAN)');
-  const candidates = await queryRows<{ id: string; photo_webp: string | null; photo_jpeg: string | null }>(connection,
-    `SELECT i.id, i.photo_webp, i.photo_jpeg FROM incoming_beans i JOIN beans e ON e.id = i.id
+  await connection.query('CREATE TEMP TABLE incoming_usable_photos (id VARCHAR)');
+  const candidates = await queryRows<{ id: string; photo: string }>(connection,
+    `SELECT i.id, COALESCE(i.photo_webp, i.photo_jpeg) AS photo FROM incoming_beans i JOIN beans e ON e.id = i.id
       WHERE i.updated_at IS NULL AND e.updated_at IS NULL AND e.photo_webp IS NULL AND e.photo_jpeg IS NULL
         AND (i.photo_webp IS NOT NULL OR i.photo_jpeg IS NOT NULL)`);
   const skipped = { unreadable: 0, unchecked: 0 };
-  for (const { id, photo_webp, photo_jpeg } of candidates) {
+  for (const { id, photo } of candidates) {
     // Once the decoder fails, do not wait for it again for every remaining photo.
-    const check = async (photo: string | null) => photo === null ? 'none' : skipped.unchecked ? 'unchecked' : checkPhoto(photo);
-    const webp = await check(photo_webp), jpeg = await check(photo_jpeg);
-    if (webp === 'usable' || jpeg === 'usable') {
-      const statement = await connection.prepare('INSERT INTO incoming_usable_photos VALUES (?, CAST(? AS BOOLEAN), CAST(? AS BOOLEAN))');
-      try { await statement.query(id, String(webp === 'usable'), String(jpeg === 'usable')); } finally { await statement.close(); }
-    } else skipped[webp === 'unchecked' || jpeg === 'unchecked' ? 'unchecked' : 'unreadable']++;
+    const result = skipped.unchecked ? 'unchecked' : await checkPhoto(photo);
+    if (result === 'usable') {
+      const statement = await connection.prepare('INSERT INTO incoming_usable_photos VALUES (?)');
+      try { await statement.query(id); } finally { await statement.close(); }
+    } else skipped[result]++;
   }
   return skipped.unreadable || skipped.unchecked ? skipped : null;
 }
@@ -1195,8 +1196,7 @@ async function applyMerge(connection: duckdb.AsyncDuckDBConnection, table: typeo
     await update(`${fields}, updated_at = ${editTime(`'${new Date().toISOString()}'`, `${table}.updated_at`, 'i.updated_at')}`, ['incoming', 'photo', 'device']);
   } else {
     await update(`${fields}, updated_at = i.updated_at`, ['incoming']);
-    if (table === 'beans') await update(['photo_webp', 'photo_jpeg']
-      .map(key => `${key} = CASE WHEN i.id IN (SELECT id FROM incoming_usable_photos WHERE ${key}) THEN i.${key} END`).join(', '), ['photo']);
+    if (table === 'beans') await update('photo_webp = i.photo_webp, photo_jpeg = CASE WHEN i.photo_webp IS NULL THEN i.photo_jpeg END', ['photo']);
   }
   await update('updated_at = i.updated_at', ['retimed']);
   await connection.query(`INSERT INTO ${table} SELECT i.* FROM incoming_${table} i JOIN merge_${table} m ON m.id = i.id WHERE m.outcome = 'new'`);

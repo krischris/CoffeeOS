@@ -4419,7 +4419,9 @@ The ticket's criteria 1–11. Maintained coverage:
 - A known edit time counts as later than an unknown one, so a backup's known edit can remove a
   photo from a bean whose own edit time is unknown. The recovery copy still holds that photo.
 - A backup photo that the browser cannot decode is not added to a bean without one. If the
-  decoder itself fails, the import continues without that photo and says so.
+  decoder itself fails, the import continues without that photo and says so. Only the photo
+  the app would show counts; a JPEG behind a WebP is never used instead, even if the WebP is
+  damaged.
 - A bean here with a damaged photo has a photo, so an old backup does not replace it by default.
 - Taking an edit time for an otherwise equal record also keeps a recovery copy first.
 - An override keeps a recovery copy even if it only adds records.

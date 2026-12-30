@@ -4427,3 +4427,32 @@ The ticket's criteria 1–11. Maintained coverage:
   be restored from its backup.
 - Choosing other older files returns the choice to the default, because that is another import.
 - A merge that only changes an edit time makes an open draft of that record stale.
+
+### Verification — 2026-12-30 (implementer self-check; independent review pending)
+
+Headless Firefox on macOS, Google mocked. Runs are under `.cache/test-runs/` in this worktree.
+
+- Build, `test:inventory` and `test:harness` (11/11) passed.
+- At `b79b510`, run `2026-12-30T16-00-39.290Z-70047`: `db`, `production`, `db-firefox-mvp`,
+  `photos`, `merge`, `backups`, `python-roundtrip`, `drive`, `diagnostics`, `offline` and
+  four of five `upgrade-*` suites passed. `upgrade-legacy` **failed**: the oldest release,
+  `2ccf66c`, never finished starting when it was reopened after an injected failure. Three
+  of four repeats failed the same way. In direct runs it hung 2 of 25 times on this branch
+  and 1 of 15 times with the unchanged code and tests of `7f3878a`. In the hang that was
+  followed up, one reload opened it. That release has no startup limit; the test now
+  reloads it once.
+- At `2b84e39`, run `2026-12-30T16-25-41.968Z-82285`: `merge` and all five `upgrade-*` passed,
+  without needing that reload.
+- `review-firefox` **failed** at the known missing `/element` route in `session-filter`; every
+  check before it passed (`2026-12-30T16-27-35.531Z-83658`). The checks after it passed in
+  one-off runs on OPFS and IndexedDB. Session filtering itself was not run.
+- One-off Firefox runs on IndexedDB passed: `merge` and the four pinned upgrade baselines.
+- Node probe with real storage files: an upgrade from `2ccf66c` (59 points) and `3aab895` (34)
+  stopped at every storage write or engine message reopened with every session intact.
+- Nine deliberate faults in the merge code were each caught by `tests/merge-checks.mjs`.
+- Found while testing: DuckDB-Wasm traps on more than about 1 MB of statement parameters. An
+  edit now sends no unchanged photo, so beans with larger old photos can be edited; in
+  `3aab895` they could not.
+- Unverified: everything in Safari on both backends (`merge`, `upgrade-*`, `review`, `backups`,
+  `drive`, `offline` and the look and touch behaviour of the choice), physical iPhone/iPad,
+  live Google Drive and the deployed host.

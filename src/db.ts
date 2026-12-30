@@ -25,6 +25,7 @@ interface Snapshot {
   beans: Uint8Array;
   brew_sessions: Uint8Array;
 }
+type TableColumns = Record<typeof tables[number], string[]>;
 
 const databasePath = 'opfs://coffeos.db';
 const snapshotKey = 'tables-v1';
@@ -37,6 +38,9 @@ const sessionColumns = `s.id, s.bean_id, b.name AS bean_name,
   strftime(s.brewed_at, '%Y-%m-%dT%H:%M:%S.%gZ') AS brewed_at,
   s.dose_g, s.water_g, s.time_str, s.temp_c, s.grind_um, s.comment,
   s.yield_g, s.tds_pct, s.extraction_pct, CAST(s AS VARCHAR) AS _record_version`;
+
+const savedSessionColumns = `id, bean_id, strftime(brewed_at, '%Y-%m-%dT%H:%M:%S.%gZ') AS brewed_at,
+  dose_g, water_g, time_str, temp_c, grind_um, comment, yield_g, tds_pct, extraction_pct`;
 
 export class DatabaseStartupError extends Error {}
 export class DatabaseRuntimeError extends Error {
@@ -160,18 +164,15 @@ async function captureTables(state: Database): Promise<Snapshot> {
 async function validateStoredSchema(connection: duckdb.AsyncDuckDBConnection, table: typeof tables[number], source: string): Promise<string[]> {
   const result = await connection.query(`DESCRIBE SELECT * FROM ${source}`);
   const columns = result.toArray().map(row => [row.column_name, row.column_type]);
-  const expected = Object.entries(ioSchema[table]);
-  // Schemas v3, v2 and v1 each lack one more of the appended optional bean columns.
-  const legacy = table === 'beans' && [1, 2, 3].map(count => expected.filter(([name]) => !optionalBeanColumns.slice(0, count).includes(name)))
-    .some(schema => JSON.stringify(columns) === JSON.stringify(schema));
-  if (!legacy && JSON.stringify(columns) !== JSON.stringify(expected)) {
+  if (!schemaShapes(table).some(shape => JSON.stringify(columns) === JSON.stringify(shape))) {
     throw new DatabaseStartupError('The saved database format is unsupported. Use a compatible CoffeeOS version; saved data has been kept.');
   }
   return columns.map(([name]) => name as string);
 }
 
-async function restoreSnapshot(state: Database, snapshot: Snapshot): Promise<{ legacyWebP: boolean; legacyArchive: boolean }> {
-  const restored = { legacyWebP: false, legacyArchive: false };
+/** Returns the columns each table had in the snapshot; an older release lacks some. */
+async function restoreSnapshot(state: Database, snapshot: Snapshot): Promise<TableColumns> {
+  const restored: TableColumns = { beans: [], brew_sessions: [] };
   await state.connection.query('BEGIN TRANSACTION');
   try {
     // Restore parents first to satisfy the foreign key on brew_sessions.
@@ -179,8 +180,7 @@ async function restoreSnapshot(state: Database, snapshot: Snapshot): Promise<{ l
       const path = `restore-${table}.parquet`;
       await state.db.registerFileBuffer(path, new Uint8Array(snapshot[table]));
       try {
-        const columns = await validateStoredSchema(state.connection, table, `read_parquet('${path}')`);
-        if (table === 'beans') Object.assign(restored, { legacyWebP: !columns.includes('photo_webp'), legacyArchive: !columns.includes('archived_at') });
+        restored[table] = await validateStoredSchema(state.connection, table, `read_parquet('${path}')`);
         await state.connection.query(`INSERT INTO ${table} BY NAME SELECT * FROM read_parquet('${path}')`);
       } finally {
         await state.db.dropFile(path);
@@ -423,7 +423,7 @@ async function initializeEngine(snapshots: IDBDatabase | null, snapshot: Snapsho
     const url = new URL(parquetURL, window.location.href).href.replaceAll("'", "''");
     startupPhase = 'Loading local Parquet support';
     await connection.query(`LOAD '${url}'`);
-    let restored = { legacyWebP: false, legacyArchive: false };
+    let restored: TableColumns | undefined;
     if (storage === 'indexeddb' && snapshot) {
       startupPhase = 'Restoring the saved IndexedDB snapshot';
       // A damaged snapshot is an initialization error, never silently replaced by empty tables.
@@ -431,37 +431,41 @@ async function initializeEngine(snapshots: IDBDatabase | null, snapshot: Snapsho
     }
     // Schema v2: retain an immutable v1 recovery snapshot before the additive migration.
     // For IndexedDB the original Parquet record is retained before any future write.
-    const columns = await queryRows<{ name: string }>(connection, 'PRAGMA table_info(beans)');
+    const columns: TableColumns = { beans: [], brew_sessions: [] };
+    for (const table of tables) columns[table] = (await queryRows<{ name: string }>(connection, `PRAGMA table_info(${table})`)).map(column => column.name);
     startupPhase = 'Checking database compatibility';
     const recoveryKey = 'schema-v1-before-photos';
     if (snapshots && await readRecord(snapshots, recoveryKey) === undefined) {
       if (storage === 'indexeddb' && snapshot) await storeRecord(snapshots, recoveryKey, snapshot);
-      else if (!columns.some(column => column.name === 'photo_jpeg')) {
+      else if (!columns.beans.includes('photo_jpeg')) {
         await snapshotTables({ ...state, snapshots }, recoveryKey);
       }
     }
     // Schema v3 adds WebP without changing the JPEG field's meaning; v4 appends
-    // archived_at, where NULL keeps every existing bean active. Retain each original
-    // snapshot before any ALTER or future IndexedDB write. Every copy is durable
+    // archived_at, where NULL keeps every existing bean active; v5 appends updated_at
+    // to both tables, where NULL keeps every existing edit time unknown. Retain each
+    // original snapshot before any ALTER or future IndexedDB write. Every copy is durable
     // before the first ALTER, and all pending ALTERs commit together: a failed copy
     // or ALTER leaves the entry schema, which the release being upgraded from opens.
-    const has = (name: string) => columns.some(column => column.name === name);
-    for (const [needed, key, feature] of [
-      [restored.legacyWebP || !has('photo_webp'), 'schema-v2-before-webp', 'WebP photo support'],
-      [restored.legacyArchive || !has('archived_at'), 'schema-v3-before-archive', 'Archived bean support'],
+    const stored = restored ?? columns;
+    for (const [present, key, feature] of [
+      [stored.beans.includes('photo_webp'), 'schema-v2-before-webp', 'WebP photo support'],
+      [stored.beans.includes('archived_at'), 'schema-v3-before-archive', 'Archived bean support'],
+      [tables.every(table => stored[table].includes('updated_at')), 'schema-v4-before-edit-time', 'Keeping the latest edit'],
     ] as const) {
-      if (!needed) continue;
+      if (present) continue;
       if (!snapshots) throw new DatabaseStartupError(`${feature} needs a recovery copy. Restore storage access and reload; your saved data has been kept.`);
       if (await readRecord(snapshots, key) === undefined) {
         if (storage === 'indexeddb' && snapshot) await storeRecord(snapshots, key, snapshot);
         else await snapshotTables({ ...state, snapshots }, key);
       }
     }
-    const additions = [['photo_jpeg', 'VARCHAR'], ['photo_webp', 'VARCHAR'], ['archived_at', 'TIMESTAMP']].filter(([name]) => !has(name));
+    const additions = tables.flatMap(table => Object.entries(ioSchema[table])
+      .filter(([name]) => !columns[table].includes(name)).map(([name, type]) => `${table} ADD COLUMN ${name} ${type}`));
     if (additions.length) {
       await connection.query('BEGIN TRANSACTION');
       try {
-        for (const [name, type] of additions) await connection.query(`ALTER TABLE beans ADD COLUMN ${name} ${type}`);
+        for (const addition of additions) await connection.query(`ALTER TABLE ${addition}`);
         await connection.query('COMMIT');
       } catch (error) {
         await connection.query('ROLLBACK');
@@ -599,7 +603,8 @@ const beanDefinition = `(
   created_at TIMESTAMP NOT NULL,
   photo_jpeg VARCHAR,
   photo_webp VARCHAR,
-  archived_at TIMESTAMP
+  archived_at TIMESTAMP,
+  updated_at TIMESTAMP
 )`;
 
 const brewSessionDefinition = `(
@@ -614,7 +619,8 @@ const brewSessionDefinition = `(
   comment VARCHAR,
   yield_g DOUBLE,
   tds_pct DOUBLE,
-  extraction_pct DOUBLE
+  extraction_pct DOUBLE,
+  updated_at TIMESTAMP
 )`;
 
 export class EditConflictError extends Error {
@@ -664,6 +670,23 @@ async function write<T>(state: Database, sql: string, params: SQLValue[]): Promi
   return rows[0];
 }
 
+/** A new edit time follows every given earlier one, even if the device clock went back or
+ * an imported time lies in the future. The cap keeps it inside the range backups accept. */
+function editTime(now: string, ...previous: string[]): string {
+  return `LEAST(GREATEST(CAST(${now} AS TIMESTAMP), ${previous.map(time => `${time} + INTERVAL 1 MICROSECOND`).join(', ')}), TIMESTAMP '9999-12-31 23:59:59.999999')`;
+}
+
+/** Save a user's edit and its edit time together. A save that changes nothing writes neither. */
+async function saveEdit(state: Database, table: typeof tables[number], id: string, input: Record<string, SQLValue | undefined>): Promise<void> {
+  const fields = Object.entries(input).filter((field): field is [string, SQLValue] => field[1] !== undefined);
+  const schema: Record<string, string> = ioSchema[table];
+  const value = ([key]: [string, SQLValue]) => `CAST(? AS ${schema[key]})`;
+  const values = fields.map(field => field[1]);
+  await write(state, `UPDATE ${table} SET ${fields.map(field => `"${field[0]}" = ${value(field)}`).join(', ')}, updated_at = ${editTime('?', 'updated_at')}
+    WHERE id = ? AND (${fields.map(field => `"${field[0]}" IS DISTINCT FROM ${value(field)}`).join(' OR ')})`,
+    [...values, new Date().toISOString(), id, ...values]);
+}
+
 /** `archivedFirst` lists archived beans newest first by their full-precision archive
  * time, then active beans in the usual creation order. Qualified columns avoid the
  * millisecond display aliases of the same names, which ORDER BY would bind first. */
@@ -686,9 +709,12 @@ function validateBean(input: BeanInput): void {
 
 export async function addBean(input: BeanInput): Promise<Bean> {
   validateBean(input);
-  return withDatabase((state) => write<Bean>(state,
-    `INSERT INTO beans (id, name, roast_date, freeze_date, created_at, photo_jpeg, photo_webp) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING ${beanColumns}`,
-    [crypto.randomUUID(), input.name.trim(), input.roast_date ?? null, input.freeze_date ?? null, new Date().toISOString(), input.photo_jpeg ?? null, input.photo_webp ?? null]));
+  return withDatabase((state) => {
+    const now = new Date().toISOString();
+    return write<Bean>(state,
+      `INSERT INTO beans (id, name, roast_date, freeze_date, created_at, photo_jpeg, photo_webp, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${beanColumns}`,
+      [crypto.randomUUID(), input.name.trim(), input.roast_date ?? null, input.freeze_date ?? null, now, input.photo_jpeg ?? null, input.photo_webp ?? null, now]);
+  });
 }
 
 /** Edit only bean details; preserve identity, creation timestamp and linked sessions. */
@@ -703,26 +729,21 @@ export async function updateBean(id: string, input: Pick<Bean, 'name' | 'roast_d
     // In this DuckDB build, UPDATE ... RETURNING id rewrites the parent row
     // and rejects beans referenced by sessions. Update non-key fields only,
     // then read the result while still holding the serialized database queue.
-    await write(state,
-      `UPDATE beans SET name = ?, roast_date = ?, freeze_date = ?,
-        photo_jpeg = CASE WHEN ? = 1 THEN ? ELSE photo_jpeg END,
-        photo_webp = CASE WHEN ? = 1 THEN ? ELSE photo_webp END
-        WHERE id = ?`,
-      [input.name, input.roast_date, input.freeze_date, input.photo_jpeg !== undefined ? 1 : 0, input.photo_jpeg ?? null,
-        input.photo_webp !== undefined ? 1 : 0, input.photo_webp ?? null, id]);
+    await saveEdit(state, 'beans', id, { name: input.name, roast_date: input.roast_date, freeze_date: input.freeze_date,
+      photo_jpeg: input.photo_jpeg, photo_webp: input.photo_webp });
     const [bean] = await queryRows<Bean>(state.connection, `SELECT ${beanColumns} FROM beans WHERE id = ?`, [id]);
     return bean;
   });
 }
 
-/** Archive state changes only archived_at; repeating the current state keeps its timestamp. */
+/** Archiving changes only archived_at and the edit time; repeating the current state changes neither. */
 export function setBeanArchived(id: string, archived: boolean, original?: Bean): Promise<Bean> {
   return withDatabase(async state => {
     const [existing] = await queryRows<Bean>(state.connection, `SELECT ${beanColumns} FROM beans WHERE id = ?`, [id]);
     if (original && (!existing || hasChanged(existing, original))) throw new EditConflictError();
     if (!existing) throw new Error('This bean no longer exists.');
     if (Boolean(existing.archived_at) === archived) return existing;
-    await write(state, 'UPDATE beans SET archived_at = ? WHERE id = ?', [archived ? new Date().toISOString() : null, id]);
+    await saveEdit(state, 'beans', id, { archived_at: archived ? new Date().toISOString() : null });
     const [bean] = await queryRows<Bean>(state.connection, `SELECT ${beanColumns} FROM beans WHERE id = ?`, [id]);
     return bean;
   });
@@ -783,12 +804,11 @@ export function addBrewSession(input: Omit<BrewSession, 'id' | 'brewed_at' | 'be
   }
   return withDatabase(async (state) => {
     await assertActiveBean(state, input.bean_id);
+    const now = new Date().toISOString();
     return write<BrewSession>(state,
-    `INSERT INTO brew_sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      RETURNING id, bean_id, strftime(brewed_at, '%Y-%m-%dT%H:%M:%S.%gZ') AS brewed_at,
-        dose_g, water_g, time_str, temp_c, grind_um, comment, yield_g, tds_pct, extraction_pct`,
-    [crypto.randomUUID(), input.bean_id, new Date().toISOString(), input.dose_g, input.water_g,
-      input.time_str, input.temp_c, input.grind_um, input.comment, input.yield_g, input.tds_pct, input.extraction_pct]);
+    `INSERT INTO brew_sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${savedSessionColumns}`,
+    [crypto.randomUUID(), input.bean_id, now, input.dose_g, input.water_g,
+      input.time_str, input.temp_c, input.grind_um, input.comment, input.yield_g, input.tds_pct, input.extraction_pct, now]);
   });
 }
 
@@ -804,13 +824,11 @@ export function updateBrewSession(id: string, input: Omit<BrewSession, 'id' | 'b
     if (!existing) throw new Error('This brew session no longer exists.');
     // A session may keep its own archived bean, but never move to an archived one.
     if (input.bean_id !== existing.bean_id) await assertActiveBean(state, input.bean_id);
-    return write<BrewSession>(state,
-      `UPDATE brew_sessions SET bean_id = ?, brewed_at = COALESCE(?::TIMESTAMP, brewed_at), dose_g = ?, water_g = ?,
-        time_str = ?, temp_c = ?, grind_um = ?, comment = ?, yield_g = ?, tds_pct = ?, extraction_pct = ?
-        WHERE id = ? RETURNING id, bean_id, strftime(brewed_at, '%Y-%m-%dT%H:%M:%S.%gZ') AS brewed_at,
-        dose_g, water_g, time_str, temp_c, grind_um, comment, yield_g, tds_pct, extraction_pct`,
-      [input.bean_id, input.brewed_at ?? null, input.dose_g, input.water_g, input.time_str,
-        input.temp_c, input.grind_um, input.comment, input.yield_g, input.tds_pct, input.extraction_pct, id]);
+    await saveEdit(state, 'brew_sessions', id, { bean_id: input.bean_id, brewed_at: input.brewed_at, dose_g: input.dose_g, water_g: input.water_g,
+      time_str: input.time_str, temp_c: input.temp_c, grind_um: input.grind_um, comment: input.comment, yield_g: input.yield_g,
+      tds_pct: input.tds_pct, extraction_pct: input.extraction_pct });
+    const [session] = await queryRows<BrewSession>(state.connection, `SELECT ${savedSessionColumns} FROM brew_sessions WHERE id = ?`, [id]);
+    return session;
   });
 }
 
@@ -853,25 +871,35 @@ export type DataFormat = 'parquet' | 'csv';
 export type DataTarget = typeof tables[number] | 'combined';
 export interface ExportFile { name: string; data: Uint8Array<ArrayBuffer>; type: string }
 export interface ImportFile { target: DataTarget; name: string; data: Uint8Array }
-export interface ImportResult { beans: number; brew_sessions: number }
+/** Who wins where this device and a backup both have a record and the two differ. */
+export type MergeChoice = 'latest' | 'backup';
+/** Rows read; `applied` counts what a merge did with them. */
+export interface ImportResult { beans: number; brew_sessions: number; applied?: Record<typeof tables[number], AppliedCounts> }
 export class ImportDataError extends Error {}
 
 // One schema drives explicit projections and casts; uploaded column order is irrelevant.
 const ioSchema = {
-  beans: { id: 'VARCHAR', name: 'VARCHAR', roast_date: 'DATE', freeze_date: 'DATE', created_at: 'TIMESTAMP', photo_jpeg: 'VARCHAR', photo_webp: 'VARCHAR', archived_at: 'TIMESTAMP' },
+  beans: { id: 'VARCHAR', name: 'VARCHAR', roast_date: 'DATE', freeze_date: 'DATE', created_at: 'TIMESTAMP', photo_jpeg: 'VARCHAR', photo_webp: 'VARCHAR', archived_at: 'TIMESTAMP', updated_at: 'TIMESTAMP' },
   brew_sessions: { id: 'VARCHAR', bean_id: 'VARCHAR', brewed_at: 'TIMESTAMP', dose_g: 'DOUBLE',
     water_g: 'DOUBLE', time_str: 'VARCHAR', temp_c: 'DOUBLE', grind_um: 'DOUBLE', comment: 'VARCHAR',
-    yield_g: 'DOUBLE', tds_pct: 'DOUBLE', extraction_pct: 'DOUBLE' },
+    yield_g: 'DOUBLE', tds_pct: 'DOUBLE', extraction_pct: 'DOUBLE', updated_at: 'TIMESTAMP' },
 } as const;
-// Appended optional bean columns, newest first. Older storage, backups and CSV/Parquet
+// Appended optional columns, newest first. Older storage, backups and CSV/Parquet
 // files lack a suffix of them; an absent column never changes the existing value.
-const optionalBeanColumns: readonly string[] = ['archived_at', 'photo_webp', 'photo_jpeg'];
-const combinedBeanNames = ['bean_id', 'bean_name', 'bean_roast_date', 'bean_freeze_date', 'bean_created_at', 'bean_photo_jpeg', 'bean_photo_webp', 'bean_archived_at'];
+const optionalColumns: Record<typeof tables[number], readonly string[]> = {
+  beans: ['updated_at', 'archived_at', 'photo_webp', 'photo_jpeg'], brew_sessions: ['updated_at'],
+};
+/** The current table schema first, then each older one it grew from. */
+function schemaShapes(table: typeof tables[number]): [string, string][][] {
+  return [...optionalColumns[table], ''].map((_, count) => Object.entries(ioSchema[table])
+    .filter(([name]) => !optionalColumns[table].slice(0, count).includes(name)));
+}
+const combinedBeanNames = Object.keys(ioSchema.beans).map(key => `bean_${key}`);
 const combinedSessionNames = Object.keys(ioSchema.brew_sessions).filter(key => key !== 'bean_id')
   .map(key => key === 'id' ? 'session_id' : key);
 const combinedQuery = `SELECT b.id AS bean_id, b.name AS bean_name,
   b.roast_date AS bean_roast_date, b.freeze_date AS bean_freeze_date, b.created_at AS bean_created_at, b.photo_jpeg AS bean_photo_jpeg, b.photo_webp AS bean_photo_webp,
-  b.archived_at AS bean_archived_at,
+  b.archived_at AS bean_archived_at, b.updated_at AS bean_updated_at,
   s.id AS session_id, ${combinedSessionNames.slice(1).map(key => `s.${key}`).join(', ')}
   FROM beans b LEFT JOIN brew_sessions s ON s.bean_id = b.id
   ORDER BY b.created_at DESC, b.id, s.brewed_at DESC, s.id`;
@@ -901,9 +929,16 @@ export function exportData(format: DataFormat, combined = false): Promise<Export
 }
 
 export interface TableCounts { beans: number; brew_sessions: number }
-export interface BackupSnapshot { data: Snapshot; counts: TableCounts; exported_at: string; webpPhotos?: boolean; archivedBeans?: boolean; legacyPhotos?: boolean; legacyText?: boolean }
-export interface MergeCounts { new: number; updated: number; unchanged: number; localOnly: number }
-export interface ImportPreview { webpSchema?: boolean; archivedSchema?: boolean; legacyPhotos?: boolean; legacyText?: boolean; revision: number; beans: MergeCounts; brew_sessions: MergeCounts }
+export interface BackupSnapshot { data: Snapshot; counts: TableCounts; exported_at: string; webpPhotos?: boolean; archivedBeans?: boolean; editTimes?: boolean; legacyPhotos?: boolean; legacyText?: boolean }
+/** Matching records that differ are `updated` or `kept` under "Keep latest changes";
+ * "Override with backup" overwrites both groups. See planMerge. */
+export interface MergeCounts { new: number; updated: number; kept: number; unchanged: number; localOnly: number }
+export interface AppliedCounts { new: number; updated: number; kept: number; unchanged: number }
+export function appliedCounts(counts: MergeCounts, choice: MergeChoice): AppliedCounts {
+  const { new: added, updated, kept, unchanged } = counts;
+  return choice === 'backup' ? { new: added, updated: updated + kept, kept: 0, unchanged } : { new: added, updated, kept, unchanged };
+}
+export interface ImportPreview { webpSchema?: boolean; archivedSchema?: boolean; editTimeSchema?: boolean; legacyPhotos?: boolean; legacyText?: boolean; revision: number; beans: MergeCounts; brew_sessions: MergeCounts }
 export interface RecoveryInfo { key: string; created_at: string }
 interface RecoveryRecord extends BackupSnapshot { version: 1 }
 const recoveryPrefix = 'import-recovery-v1:';
@@ -923,11 +958,13 @@ async function captureBackup(state: Database): Promise<BackupSnapshot> {
   const legacyPhotos = photos.some(row => !isValidJPEGPhoto(row.photo_jpeg));
   const [webp] = await queryRows<{ present: boolean }>(state.connection, 'SELECT EXISTS (SELECT 1 FROM beans WHERE photo_webp IS NOT NULL) AS present');
   const [archived] = await queryRows<{ present: boolean }>(state.connection, 'SELECT EXISTS (SELECT 1 FROM beans WHERE archived_at IS NOT NULL) AS present');
+  const [edited] = await queryRows<{ present: boolean }>(state.connection, `SELECT EXISTS (SELECT 1 FROM beans WHERE updated_at IS NOT NULL)
+    OR EXISTS (SELECT 1 FROM brew_sessions WHERE updated_at IS NOT NULL) AS present`);
   const [text] = await queryRows<{ legacy: boolean }>(state.connection, `SELECT
     EXISTS (SELECT 1 FROM beans WHERE ${blankRequiredText('beans')}) OR
     EXISTS (SELECT 1 FROM brew_sessions WHERE ${blankRequiredText('brew_sessions')}) AS legacy`);
   return { data: await captureTables(state), counts: counts!, exported_at: new Date().toISOString(),
-    ...(webp?.present ? { webpPhotos: true } : {}), ...(archived?.present ? { archivedBeans: true } : {}),
+    ...(webp?.present ? { webpPhotos: true } : {}), ...(archived?.present ? { archivedBeans: true } : {}), ...(edited?.present ? { editTimes: true } : {}),
     ...(legacyPhotos ? { legacyPhotos: true } : {}), ...(text?.legacy ? { legacyText: true } : {}) };
 }
 
@@ -942,7 +979,8 @@ export function captureDriveSnapshot(): Promise<{ snapshot: BackupSnapshot; revi
 /** Versioned logical fingerprint: independent of Parquet layout and archive metadata.
  * Read the captured bytes, never a later live revision. No storage writes occur.
  * Keep v1 for absent/all-null WebP; v2 includes non-null WebP photo bytes.
- * v3 includes archived_at once any bean is archived; all-null optional fields stay omitted.
+ * v3 includes archived_at once any bean is archived, v4 updated_at once any record has a
+ * known edit time; all-null optional fields stay omitted.
  * Fixed 256-row blocks bound encoding allocations; timestamps/float bits are unchanged.
  */
 export function hashBackupContents(data: BackupSnapshot['data']): Promise<string> {
@@ -954,7 +992,7 @@ export function hashBackupContents(data: BackupSnapshot['data']): Promise<string
       float.setFloat64(0, value, false);
       return [...new Uint8Array(float.buffer)].map(v => v.toString(16).padStart(2, '0')).join('');
     };
-    const result = [];
+    const result: [string, [string, string][], number, string[]][] = [];
     for (const table of tables) {
       // DuckDB caches Parquet metadata by path; each buffer needs a fresh virtual
       // filename even after dropFile. These are not persistent storage identities.
@@ -962,14 +1000,12 @@ export function hashBackupContents(data: BackupSnapshot['data']): Promise<string
       try {
         await state.db.registerFileBuffer(path, new Uint8Array(data[table]));
         let columns = Object.entries(ioSchema[table]);
-        if (table === 'beans') {
-          const schema = await queryRows<{ column_name: string }>(state.connection, `DESCRIBE SELECT * FROM read_parquet('${path}')`);
-          // Optional all-null fields do not change historical content hashes.
-          for (const optional of ['photo_webp', 'archived_at']) {
-            const present = schema.some(column => column.column_name === optional);
-            const [used] = present ? await queryRows<{ count: number }>(state.connection, `SELECT count(*)::INTEGER AS count FROM read_parquet('${path}') WHERE ${optional} IS NOT NULL`) : [];
-            if (!used?.count) columns = columns.filter(([name]) => name !== optional);
-          }
+        const schema = await queryRows<{ column_name: string }>(state.connection, `DESCRIBE SELECT * FROM read_parquet('${path}')`);
+        // Optional all-null fields do not change historical content hashes.
+        for (const optional of optionalColumns[table].filter(name => name !== 'photo_jpeg')) {
+          const present = schema.some(column => column.column_name === optional);
+          const [used] = present ? await queryRows<{ count: number }>(state.connection, `SELECT count(*)::INTEGER AS count FROM read_parquet('${path}') WHERE ${optional} IS NOT NULL`) : [];
+          if (!used?.count) columns = columns.filter(([name]) => name !== optional);
         }
         // Keep timestamps in DuckDB until converted to full microsecond strings.
         // DOUBLEs cross Arrow unchanged and are encoded as IEEE-754 bits, not JSON numbers.
@@ -990,9 +1026,8 @@ export function hashBackupContents(data: BackupSnapshot['data']): Promise<string
         result.push([table, columns, rows.numRows, blocks]);
       } finally { await state.db.dropFile(path); }
     }
-    const beanColumns = (result.find(([table]) => table === 'beans')?.[1] ?? []) as [string, string][];
-    const has = (column: string) => beanColumns.some(([name]) => name === column);
-    return digest([has('archived_at') ? 'coffeeos-content-v3' : has('photo_webp') ? 'coffeeos-content-v2' : 'coffeeos-content-v1', result]);
+    const has = (column: string) => result.some(([, columns]) => columns.some(([name]) => name === column));
+    return digest([has('updated_at') ? 'coffeeos-content-v4' : has('archived_at') ? 'coffeeos-content-v3' : has('photo_webp') ? 'coffeeos-content-v2' : 'coffeeos-content-v1', result]);
   });
 }
 
@@ -1077,9 +1112,50 @@ export function readImportRecovery(key: string): Promise<BackupSnapshot> {
   });
 }
 
-function archiveDifference(table: typeof tables[number], left: string, right: string, skip: readonly string[] = []): string {
-  return Object.keys(ioSchema[table]).filter(key => key !== 'id' && !skip.includes(key))
-    .map(key => `${left}."${key}" IS DISTINCT FROM ${right}."${key}"`).join(' OR ');
+const differs = (columns: readonly string[]) => `(${columns.map(key => `i."${key}" IS DISTINCT FROM e."${key}"`).join(' OR ')})`;
+
+/** The one definition of who wins, for previews, their currency check and every merge.
+ * Beans and sessions are decided separately, each whole record at once:
+ * - `new`: only the incoming file has it.
+ * - `unchanged`: every compared field matches; `retimed` also takes a later known edit time.
+ * - `incoming`: the incoming edit is later. A known edit time is later than an unknown one.
+ * - `photo`: neither edit time is known. This device's bean stays, but it has no photo and
+ *   takes the usable one from the file.
+ * - `device`: this device's record stays. "Override with backup" replaces it instead. */
+type MergeOutcome = 'new' | 'unchanged' | 'retimed' | 'incoming' | 'photo' | 'device';
+async function planMerge(connection: duckdb.AsyncDuckDBConnection, table: typeof tables[number], compared: readonly string[]): Promise<Record<MergeOutcome, number>> {
+  const later = 'i.updated_at IS NOT NULL AND (e.updated_at IS NULL OR i.updated_at > e.updated_at)';
+  const photo = `i.updated_at IS NULL AND e.updated_at IS NULL AND e.photo_webp IS NULL AND e.photo_jpeg IS NULL
+    AND (i.photo_webp IS NOT NULL OR (i.photo_jpeg IS NOT NULL AND i.id NOT IN (SELECT id FROM incoming_damaged_photos)))`;
+  await connection.query(`CREATE TEMP TABLE merge_${table} AS SELECT i.id, CASE
+    WHEN e.id IS NULL THEN 'new'
+    WHEN NOT ${differs(compared)} THEN CASE WHEN ${later} THEN 'retimed' ELSE 'unchanged' END
+    WHEN ${later} THEN 'incoming'
+    ${table === 'beans' ? `WHEN ${photo} THEN 'photo'` : ''}
+    ELSE 'device' END AS outcome
+    FROM incoming_${table} i LEFT JOIN ${table} e ON e.id = i.id`);
+  const plan: Record<MergeOutcome, number> = { new: 0, unchanged: 0, retimed: 0, incoming: 0, photo: 0, device: 0 };
+  for (const row of await queryRows<{ outcome: MergeOutcome; count: number }>(connection,
+    `SELECT outcome, count(*)::INTEGER AS count FROM merge_${table} GROUP BY outcome`)) plan[row.outcome] = row.count;
+  return plan;
+}
+
+/** Carry out the plan for one table. Update non-key fields in place: REPLACE can delete
+ * parents referenced by sessions. */
+async function applyMerge(connection: duckdb.AsyncDuckDBConnection, table: typeof tables[number], compared: readonly string[], choice: MergeChoice): Promise<void> {
+  const update = (assignments: string, outcomes: MergeOutcome[]) => connection.query(`UPDATE ${table} SET ${assignments}
+    FROM incoming_${table} i, merge_${table} m WHERE ${table}.id = i.id AND m.id = i.id AND m.outcome IN (${outcomes.map(outcome => `'${outcome}'`).join(', ')})`);
+  const fields = compared.map(key => `"${key}" = i."${key}"`).join(', ');
+  if (choice === 'backup') {
+    // The user's decision is an edit made now, so a later merge does not quietly undo it.
+    await update(`${fields}, updated_at = ${editTime(`'${new Date().toISOString()}'`, `${table}.updated_at`, 'i.updated_at')}`, ['incoming', 'photo', 'device']);
+  } else {
+    await update(`${fields}, updated_at = i.updated_at`, ['incoming']);
+    if (table === 'beans') await update(`photo_webp = i.photo_webp,
+      photo_jpeg = CASE WHEN i.id IN (SELECT id FROM incoming_damaged_photos) THEN NULL ELSE i.photo_jpeg END`, ['photo']);
+  }
+  await update('updated_at = i.updated_at', ['retimed']);
+  await connection.query(`INSERT INTO ${table} SELECT i.* FROM incoming_${table} i JOIN merge_${table} m ON m.id = i.id WHERE m.outcome = 'new'`);
 }
 
 /** Keep the IDB snapshot transaction open until SQL commit resolves. This avoids
@@ -1131,8 +1207,8 @@ async function commitTransaction(state: Database): Promise<void> {
 export function previewBackupData(files: ImportFile[], counts: TableCounts, legacyPhotos = false, legacyText = false): Promise<ImportPreview> {
   return processImport(files, { counts, legacyText, legacyPhotos }) as Promise<ImportPreview>;
 }
-export function mergeBackupData(files: ImportFile[], counts: TableCounts, preview: ImportPreview, legacyPhotos = false, legacyText = false): Promise<ImportResult | ImportPreview> {
-  return processImport(files, { counts, preview, legacyText, legacyPhotos });
+export function mergeBackupData(files: ImportFile[], counts: TableCounts, preview: ImportPreview, legacyPhotos = false, legacyText = false, choice: MergeChoice = 'latest'): Promise<ImportResult | ImportPreview> {
+  return processImport(files, { counts, preview, legacyText, legacyPhotos }, false, false, choice);
 }
 
 export function replaceBackupData(files: ImportFile[], counts: TableCounts, preview: ImportPreview, legacyPhotos = false, legacyText = false): Promise<ImportResult | ImportPreview> {
@@ -1151,10 +1227,10 @@ export function verifyDriveRoundTrip(files: ImportFile[], counts: TableCounts, r
 }
 
 /** Merge by primary key. All selected files and their durable snapshot succeed together. */
-export function importData(files: ImportFile[], options: { preserveLegacyPhotos?: boolean; preserveLegacyText?: boolean } = {}): Promise<ImportResult> {
-  return processImport(files, undefined, options.preserveLegacyPhotos, options.preserveLegacyText) as Promise<ImportResult>;
+export function importData(files: ImportFile[], options: { preserveLegacyPhotos?: boolean; preserveLegacyText?: boolean; choice?: MergeChoice } = {}): Promise<ImportResult> {
+  return processImport(files, undefined, options.preserveLegacyPhotos, options.preserveLegacyText, options.choice) as Promise<ImportResult>;
 }
-function processImport(files: ImportFile[], archive?: { legacyText?: boolean; legacyPhotos?: boolean; counts: TableCounts; preview?: ImportPreview; replace?: boolean; empty?: { revision: number; signal: AbortSignal; onCommit?: () => void }; verify?: { revision: number; signal: AbortSignal } }, preserveLegacyPhotos = false, preserveLegacyText = false): Promise<ImportResult | ImportPreview> {
+function processImport(files: ImportFile[], archive?: { legacyText?: boolean; legacyPhotos?: boolean; counts: TableCounts; preview?: ImportPreview; replace?: boolean; empty?: { revision: number; signal: AbortSignal; onCommit?: () => void }; verify?: { revision: number; signal: AbortSignal } }, preserveLegacyPhotos = false, preserveLegacyText = false, choice: MergeChoice = 'latest'): Promise<ImportResult | ImportPreview> {
   return withDatabase(async (state) => {
     if (archive?.empty) {
       archive.empty.signal.throwIfAborted();
@@ -1176,9 +1252,7 @@ function processImport(files: ImportFile[], archive?: { legacyText?: boolean; le
     const paths: string[] = [];
     await connection.query('BEGIN TRANSACTION');
     let counts: ImportResult;
-    const importedOptional = new Set<string>();
-    let webpSchema = false;
-    let archivedSchema = false;
+    const importedOptional = { beans: new Set<string>(), brew_sessions: new Set<string>() };
     try {
       for (const table of tables) {
         await connection.query(`CREATE TEMP TABLE incoming_${table} AS SELECT * FROM ${table} WHERE false`);
@@ -1198,23 +1272,25 @@ function processImport(files: ImportFile[], archive?: { legacyText?: boolean; le
         if (archive) {
           if (file.target === 'combined' || format !== 'parquet') throw new ImportDataError('A backup needs two Parquet tables.');
           const schema = await queryRows<{ column_name: string; column_type: string }>(connection, 'DESCRIBE incoming_file');
-          const expectedSchema = Object.entries(ioSchema[file.target]);
           const actual = JSON.stringify(schema.map(c => [c.column_name, c.column_type]));
-          // Format 5 has every column; format 4 lacks archived_at; formats 1–3 also lack photo_webp.
-          const accepted = file.target === 'beans' ? [0, 1, 2].map(count => expectedSchema.filter(([name]) => !optionalBeanColumns.slice(0, count).includes(name))) : [expectedSchema];
+          // Format 6 has every column; format 5 lacks updated_at; format 4 also lacks
+          // archived_at; formats 1–3 also lack photo_webp. All have photo_jpeg.
+          const accepted = schemaShapes(file.target).filter(shape => file.target !== 'beans' || shape.some(([name]) => name === 'photo_jpeg'));
           if (!accepted.some(shape => JSON.stringify(shape) === actual)) {
             throw new ImportDataError(`The ${file.target} Parquet schema does not match backup version 1.`);
           }
         }
         const expected = file.target === 'combined' ? [...combinedBeanNames, ...combinedSessionNames]
           : Object.keys(ioSchema[file.target]);
-        const optionalSources = file.target === 'brew_sessions' ? [] : optionalBeanColumns.map(name => file.target === 'combined' ? `bean_${name}` : name);
-        if (file.target !== 'brew_sessions') {
-          for (const [index, name] of optionalBeanColumns.entries()) {
-            if (columns.some(column => column.name === optionalSources[index])) importedOptional.add(name);
+        const sourceName = (table: typeof tables[number], key: string) => file.target !== 'combined' ? key
+          : table === 'beans' ? `bean_${key}` : key === 'id' ? 'session_id' : key;
+        const optionalSources: string[] = [];
+        for (const table of tables) {
+          if (file.target !== 'combined' && file.target !== table) continue;
+          for (const name of optionalColumns[table]) {
+            optionalSources.push(sourceName(table, name));
+            if (columns.some(column => column.name === sourceName(table, name))) importedOptional[table].add(name);
           }
-          webpSchema = importedOptional.has('photo_webp');
-          archivedSchema = importedOptional.has('archived_at');
         }
         const requiredColumns = expected.filter(key => !optionalSources.includes(key));
         if (requiredColumns.some(key => !columns.some(column => column.name === key)) || columns.some(column => !expected.includes(column.name))) {
@@ -1223,22 +1299,22 @@ function processImport(files: ImportFile[], archive?: { legacyText?: boolean; le
         if (file.target === 'combined') {
           const [invalid] = await queryRows<{ count: number }>(connection,
             `SELECT CAST(count(*) AS INTEGER) AS count FROM incoming_file WHERE session_id IS NULL AND
-              (${combinedSessionNames.slice(1).map(key => `"${key}" IS NOT NULL`).join(' OR ')})`);
+              (${combinedSessionNames.slice(1).filter(key => columns.some(column => column.name === key)).map(key => `"${key}" IS NOT NULL`).join(' OR ')})`);
           if (invalid!.count) throw new ImportDataError('Some combined rows have session values without a session ID.');
         }
         for (const table of tables) {
           if (file.target !== 'combined' && file.target !== table) continue;
-          const projection = Object.entries(ioSchema[table]).map(([key, type], index) => {
-            const source = file.target !== 'combined' ? key : table === 'beans'
-              ? combinedBeanNames[index]! : key === 'id' ? 'session_id' : key;
-            return table === 'beans' && optionalBeanColumns.includes(key) && !columns.some(column => column.name === source)
-              ? `NULL::${type} AS "${key}"` : `CAST("${source}" AS ${type}) AS "${key}"`;
-          }).join(', ');
+          const projection = Object.entries(ioSchema[table]).map(([key, type]) =>
+            optionalColumns[table].includes(key) && !importedOptional[table].has(key)
+              ? `NULL::${type} AS "${key}"` : `CAST("${sourceName(table, key)}" AS ${type}) AS "${key}"`).join(', ');
           const filter = file.target === 'combined' && table === 'brew_sessions' ? 'WHERE session_id IS NOT NULL' : '';
           const distinct = file.target === 'combined' && table === 'beans' ? 'DISTINCT ' : '';
           await connection.query(`INSERT INTO incoming_${table} SELECT ${distinct}${projection} FROM incoming_file ${filter}`);
         }
         await connection.query('DROP TABLE incoming_file');
+      }
+      if (archive && importedOptional.beans.has('updated_at') !== importedOptional.brew_sessions.has('updated_at')) {
+        throw new ImportDataError('The two Parquet tables belong to different backup versions.');
       }
       // Reject ambiguous keys and malformed values before touching either live table.
       let legacyText = false;
@@ -1259,46 +1335,60 @@ function processImport(files: ImportFile[], archive?: { legacyText?: boolean; le
       if (legacyText && !(archive?.legacyText || preserveLegacyText)) {
         throw new ImportDataError('Required names and IDs cannot contain only whitespace. For a historical CSV/Parquet backup, enable preservation of legacy whitespace fields to retain their original values.');
       }
-      const photos = await queryRows<{ photo_jpeg: string }>(connection, 'SELECT photo_jpeg FROM incoming_beans WHERE photo_jpeg IS NOT NULL');
+      const photos = await queryRows<{ id: string; photo_jpeg: string }>(connection, 'SELECT id, photo_jpeg FROM incoming_beans WHERE photo_jpeg IS NOT NULL');
       const webpPhotos = await queryRows<{ photo_webp: string }>(connection, 'SELECT photo_webp FROM incoming_beans WHERE photo_webp IS NOT NULL');
       if (webpPhotos.some(row => !isValidWebPPhoto(row.photo_webp))) throw new ImportDataError('The beans file contains an invalid WebP photo.');
-      const legacyPhotos = photos.some(row => !isValidJPEGPhoto(row.photo_jpeg));
+      const damagedPhotos = photos.filter(row => !isValidJPEGPhoto(row.photo_jpeg));
+      const legacyPhotos = damagedPhotos.length > 0;
       if (photos.some(row => !row.photo_jpeg.startsWith('data:image/jpeg;base64,') || !isBeanPhoto(row.photo_jpeg)) || (legacyPhotos && !(archive?.legacyPhotos || preserveLegacyPhotos))) throw new ImportDataError('The beans file contains an invalid JPEG photo. For a historical CSV/Parquet backup, enable preservation of damaged legacy photos to retain the original bytes.');
       const [orphans] = await queryRows<{ count: number }>(connection,
         `SELECT CAST(count(*) AS INTEGER) AS count FROM incoming_brew_sessions s
           WHERE ${archive ? '' : 'NOT EXISTS (SELECT 1 FROM beans b WHERE b.id = s.bean_id) AND '}NOT EXISTS (SELECT 1 FROM incoming_beans b WHERE b.id = s.bean_id)`);
       if (orphans!.count) throw new ImportDataError('Some sessions refer to missing beans. Include their beans file in this import.');
-      // Archive comparisons and merges never compare or write a column the backup lacks.
-      const absentColumns = optionalBeanColumns.filter(name => !importedOptional.has(name));
-      const [result] = await queryRows<ImportResult>(connection,
+      await connection.query('CREATE TEMP TABLE incoming_damaged_photos (id VARCHAR)');
+      if (damagedPhotos.length) {
+        const statement = await connection.prepare('INSERT INTO incoming_damaged_photos VALUES (?)');
+        try { for (const row of damagedPhotos) await statement.query(row.id); } finally { await statement.close(); }
+      }
+      // Merges never compare or write a column the file lacks. Both photo columns describe
+      // one photo, though: a file from before WebP says which photo a bean had.
+      const hasPhotos = importedOptional.beans.has('photo_jpeg') || importedOptional.beans.has('photo_webp');
+      const compared = (table: typeof tables[number]) => Object.keys(ioSchema[table]).filter(key => key !== 'id' && key !== 'updated_at' &&
+        (!optionalColumns[table].includes(key) || importedOptional[table].has(key) || (hasPhotos && ['photo_jpeg', 'photo_webp'].includes(key))));
+      const [result] = await queryRows<TableCounts>(connection,
         `SELECT CAST((SELECT count(*) FROM incoming_beans) AS INTEGER) AS beans,
           CAST((SELECT count(*) FROM incoming_brew_sessions) AS INTEGER) AS brew_sessions`);
       counts = result!;
+      if (archive && tables.some(table => counts[table] !== archive.counts[table])) throw new ImportDataError('Backup row counts do not match its tables.');
 
+      const merged = {} as Record<typeof tables[number], MergeCounts>;
+      let additions = 0, overwrites = 0;
+      for (const table of tables) {
+        const plan = await planMerge(connection, table, compared(table));
+        const [remaining] = await queryRows<{ count: number }>(connection,
+          `SELECT count(*)::INTEGER AS count FROM ${table} e WHERE NOT EXISTS (SELECT 1 FROM incoming_${table} i WHERE i.id = e.id)`);
+        merged[table] = { new: plan.new, updated: plan.incoming + plan.photo, kept: plan.device, unchanged: plan.unchanged + plan.retimed, localOnly: remaining!.count };
+        additions += plan.new;
+        overwrites += appliedCounts(merged[table], choice).updated + plan.retimed;
+      }
       if (archive) {
-        if (tables.some(table => counts[table] !== archive.counts[table])) throw new ImportDataError('Backup row counts do not match its tables.');
-        const preview = { revision: collectionRevision, ...(webpSchema ? { webpSchema: true } : {}), ...(archivedSchema ? { archivedSchema: true } : {}),
-          ...(legacyText ? { legacyText: true } : {}), ...(legacyPhotos ? { legacyPhotos: true } : {}) } as ImportPreview;
-        for (const table of tables) {
-          const differs = archiveDifference(table, 'i', 'e', absentColumns);
-          const [comparison] = await queryRows<MergeCounts>(connection, `SELECT
-            count(*) FILTER (WHERE e.id IS NULL)::INTEGER AS new,
-            count(*) FILTER (WHERE e.id IS NOT NULL AND (${differs}))::INTEGER AS updated,
-            count(*) FILTER (WHERE e.id IS NOT NULL AND NOT (${differs}))::INTEGER AS unchanged
-            FROM incoming_${table} i LEFT JOIN ${table} e ON e.id = i.id`);
-          const [remaining] = await queryRows<{ count: number }>(connection,
-            `SELECT count(*)::INTEGER AS count FROM ${table} e WHERE NOT EXISTS (SELECT 1 FROM incoming_${table} i WHERE i.id = e.id)`);
-          preview[table] = { ...comparison!, localOnly: remaining!.count };
-        }
+        const preview = { revision: collectionRevision, ...(importedOptional.beans.has('photo_webp') ? { webpSchema: true } : {}),
+          ...(importedOptional.beans.has('archived_at') ? { archivedSchema: true } : {}), ...(importedOptional.beans.has('updated_at') ? { editTimeSchema: true } : {}),
+          ...(legacyText ? { legacyText: true } : {}), ...(legacyPhotos ? { legacyPhotos: true } : {}), ...merged } as ImportPreview;
         if (archive.verify) {
           archive.verify.signal.throwIfAborted();
           const [local] = await queryRows<TableCounts>(connection, `SELECT
             (SELECT count(*)::INTEGER FROM beans) AS beans,
             (SELECT count(*)::INTEGER FROM brew_sessions) AS brew_sessions`);
-          if (collectionRevision !== archive.verify.revision || !local || tables.some(table =>
-            local[table] !== counts[table] || preview[table].new !== 0 || preview[table].updated !== 0 || preview[table].unchanged !== counts[table])) {
-            throw new ImportDataError('Round-trip comparison stopped: local records changed or differ from the downloaded backup. No local records were written.');
+          let exact = collectionRevision === archive.verify.revision && Boolean(local);
+          for (const table of tables) {
+            // Unlike a merge, an exact copy also has the same edit times.
+            const columns = [...compared(table), ...(importedOptional[table].has('updated_at') ? ['updated_at'] : [])];
+            const [same] = await queryRows<{ count: number }>(connection,
+              `SELECT count(*)::INTEGER AS count FROM incoming_${table} i JOIN ${table} e ON e.id = i.id WHERE NOT ${differs(columns)}`);
+            exact &&= local![table] === counts[table] && same!.count === counts[table];
           }
+          if (!exact) throw new ImportDataError('Round-trip comparison stopped: local records changed or differ from the downloaded backup. No local records were written.');
           await connection.query('ROLLBACK');
           return counts;
         }
@@ -1306,12 +1396,14 @@ function processImport(files: ImportFile[], archive?: { legacyText?: boolean; le
           await connection.query('ROLLBACK');
           return preview;
         }
-        if (archive.replace || preview.beans.updated + preview.brew_sessions.updated > 0) await retainImportRecovery(state);
-        if (!archive.replace && tables.every(table => preview[table].new + preview[table].updated === 0)) {
-          await connection.query('ROLLBACK');
-          return counts;
-        }
       }
+      if (!archive?.replace) counts.applied = { beans: appliedCounts(merged.beans, choice), brew_sessions: appliedCounts(merged.brew_sessions, choice) };
+      if (!archive?.replace && additions + overwrites === 0) {
+        await connection.query('ROLLBACK');
+        return counts;
+      }
+      // Nothing is imported unless this copy is saved. An override keeps one for every file type.
+      if (archive?.replace || choice === 'backup' || (archive && overwrites > 0)) await retainImportRecovery(state);
       if (archive?.replace) {
         // The installed DuckDB retains a reverse FK under bean_delete_sessions
         // after deleteBean renames that table. Recreate/drop an EMPTY constraint
@@ -1326,15 +1418,12 @@ function processImport(files: ImportFile[], archive?: { legacyText?: boolean; le
         await connection.query('INSERT INTO beans SELECT * FROM incoming_beans');
         await connection.query(`CREATE TABLE brew_sessions ${brewSessionDefinition}`);
         await connection.query('INSERT INTO brew_sessions SELECT * FROM incoming_brew_sessions');
-      } else for (const table of tables) {
-        const columns = Object.keys(ioSchema[table]);
-        // Update non-key fields in place: REPLACE can delete parents referenced by sessions.
-        await connection.query(`UPDATE ${table} SET ${columns.filter(key => key !== 'id' && (table !== 'beans' || !optionalBeanColumns.includes(key) || importedOptional.has(key)))
-          .map(key => `"${key}" = i."${key}"`).join(', ')} FROM incoming_${table} i WHERE ${table}.id = i.id${archive ? ` AND (${archiveDifference(table, table, 'i', absentColumns)})` : ''}`);
-        await connection.query(`INSERT INTO ${table} SELECT i.* FROM incoming_${table} i
-          WHERE NOT EXISTS (SELECT 1 FROM ${table} existing WHERE existing.id = i.id)`);
+      } else for (const table of tables) await applyMerge(connection, table, compared(table), choice);
+      for (const table of tables) {
+        await connection.query(`DROP TABLE incoming_${table}`);
+        await connection.query(`DROP TABLE merge_${table}`);
       }
-      for (const table of tables) await connection.query(`DROP TABLE incoming_${table}`);
+      await connection.query('DROP TABLE incoming_damaged_photos');
       archive?.empty?.signal.throwIfAborted();
       archive?.empty?.onCommit?.();
       await commitTransaction(state);

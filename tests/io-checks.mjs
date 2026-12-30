@@ -28,12 +28,13 @@ export async function checkIO({ sync, evaluate, waitFor, reload, production }) {
   async function exportFiles(format, combined = false) {
     return evaluate(`return (await (await getDB()).exportData('${format}', ${combined})).map(f => ({...f,data:Array.from(f.data)}));`);
   }
-  async function importFiles(files) {
+  async function importFiles(files, choice = 'latest') {
     await sync(`const form = document.querySelector('.legacy-import'); form.reset();
       for (const item of ${JSON.stringify(files)}) {
         const transfer = new DataTransfer(); transfer.items.add(new File([new Uint8Array(item.data)], item.name));
         form.elements[item.target].files = transfer.files;
       }
+      form.querySelector('.merge-choice input[value=${choice}]').checked = true;
       form.requestSubmit(); form.requestSubmit();`);
     await waitFor(`document.querySelector('#io > div').getAttribute('aria-busy') === 'false'`);
     await waitFor(`document.querySelector('.bean-list').getAttribute('aria-busy') === 'false' && document.querySelector('.session-list').getAttribute('aria-busy') === 'false'`);
@@ -55,21 +56,21 @@ export async function checkIO({ sync, evaluate, waitFor, reload, production }) {
   const encoded = (target, keys, rows) => ({ target, name: `${target}.csv`, data: [...new TextEncoder().encode(csv(keys, rows))] });
   const emptyImport = await importFiles([encoded('beans', beanKeys, []), encoded('brew_sessions', sessionKeys, [])]);
   assert.equal(emptyImport.error, false, emptyImport.detail);
-  assert.match(emptyImport.message, /Imported 0 beans and 0 brew sessions/);
+  assert.match(emptyImport.message, /Beans: 0 added, 0 updated, 0 kept from this device, 0 unchanged\. Brew sessions: 0 added/);
   assert.deepEqual(await counts(), before);
   // Reordered columns verify names are used, not SELECT * position.
   const fixtures = [encoded('brew_sessions', [...sessionKeys].reverse(), [brew]), encoded('beans', [...beanKeys].reverse(), [bean, emptyBean])];
   let result = await importFiles(fixtures);
   assert.equal(result.error, false, result.detail);
-  assert.match(result.message, /Imported 2 beans and 1 brew session/);
+  assert.match(result.message, /Beans: 2 added.*Brew sessions: 1 added/);
   assert.deepEqual(await counts(), { beans: before.beans + 2, sessions: before.sessions + 1 });
   assert.equal(await sync(`return [...document.querySelectorAll('.bean-card')].find(card => card.dataset.beanId === '${bean.id}').querySelector('h3').textContent;`), bean.name);
   assert.equal(await sync(`return document.querySelectorAll('.bean-card img').length;`), 0);
   const updatedBean = { ...bean, name: 'Updated referenced bean' };
   const updatedBrew = { ...brew, bean_id: emptyBean.id, comment: 'Updated, "quoted"\nComment', water_g: null };
-  result = await importFiles([encoded('beans', beanKeys, [updatedBean]), encoded('brew_sessions', sessionKeys, [updatedBrew])]);
+  result = await importFiles([encoded('beans', beanKeys, [updatedBean]), encoded('brew_sessions', sessionKeys, [updatedBrew])], 'backup');
   assert.equal(result.error, false, result.detail);
-  assert.match(result.message, /Imported 1 bean and 1 brew session/);
+  assert.match(result.message, /Beans: 0 added, 1 overwritten.*Brew sessions: 0 added, 1 overwritten/);
   assert.equal(await sync(`return document.querySelector('[data-bean-id="${emptyBean.id}"] .session-count').textContent;`), '1 brew session');
   assert.equal(await sync(`return document.querySelector('[data-bean-id="${bean.id}"] .session-count').textContent;`), '0 brew sessions');
   assert.equal(await sync(`return document.querySelector('.session-card[data-session-id="${brew.id}"] .session-name').textContent;`), emptyBean.name);
@@ -88,7 +89,7 @@ export async function checkIO({ sync, evaluate, waitFor, reload, production }) {
     assert.deepEqual(stored.beans.find(item => item.id === bean.id), { ...updatedBean, photo_jpeg: null, photo_webp: null, archived_at: null });
     assert.deepEqual(stored.sessions.find(item => item.id === brew.id), { ...updatedBrew, bean_name: emptyBean.name });
     // Import a literal null marker, an empty string, and a NULL in separate string fields.
-    result = await importFiles([encoded('brew_sessions', sessionKeys, [brew])]);
+    result = await importFiles([encoded('brew_sessions', sessionKeys, [brew])], 'backup');
     assert.equal(result.error, false, result.detail);
     stored = await state();
     assert.deepEqual(stored.sessions.find(item => item.id === brew.id), { ...brew, bean_name: updatedBean.name });
@@ -251,8 +252,8 @@ export async function checkIO({ sync, evaluate, waitFor, reload, production }) {
     assert.equal(isolated.length, 4);
     for (const result of isolated) {
       assert.deepEqual(result.initial, { beans: [], sessions: [] });
-      assert.deepEqual(result.empty, { beans: 0, brew_sessions: 0 });
-      assert.deepEqual(result.imported, { beans: stored.beans.length, brew_sessions: stored.sessions.length });
+      assert.deepEqual([result.empty.beans, result.empty.brew_sessions], [0, 0]);
+      assert.deepEqual([result.imported.applied.beans.new, result.imported.applied.brew_sessions.new], [stored.beans.length, stored.sessions.length]);
       assert.equal(result.equal, true);
     }
     assert.deepEqual(await state(), stored);

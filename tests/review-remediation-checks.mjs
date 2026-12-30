@@ -30,7 +30,7 @@ export async function checkReviewRemediation({sync, evaluate, waitFor, api, read
       addSession:()=>db.addBrewSession({...input,comment:'Candidate session'}),
       updateSession:()=>db.updateBrewSession(session.id,{...session,comment:'Candidate comment'}),
       deleteSession:()=>db.deleteBrewSession(session.id),
-      csv:()=>db.importData([{target:'beans',name:'beans.csv',data:csv}]),
+      csv:()=>db.importData([{target:'beans',name:'beans.csv',data:csv}],{choice:'backup'}),
       parquet:()=>db.importData(parquet),
     };
     const mode=db.getStorageMode(), results=[];
@@ -77,12 +77,12 @@ export async function checkReviewRemediation({sync, evaluate, waitFor, api, read
     }
     // Record-local concurrency: even sub-millisecond imports must invalidate drafts.
     const draft=(await db.getBeans()).find(v=>v.id===bean.id);
-    await db.importData([{target:'beans',name:'beans.csv',data:csv}]);
+    await db.importData([{target:'beans',name:'beans.csv',data:csv}],{choice:'backup'});
     const imported=await state();let conflict;
     try{await db.updateBean(bean.id,{...draft,name:'Stale overwrite'},draft);}catch(e){conflict=e;}
     check(conflict instanceof db.EditConflictError && await state()===imported,'stale bean rejected');
     const microDraft=(await db.getBeans()).find(v=>v.id===bean.id);
-    await db.importData([{target:'beans',name:'beans.csv',data:new TextEncoder().encode(new TextDecoder().decode(csv).replace('.123456Z','.123457Z'))}]);
+    await db.importData([{target:'beans',name:'beans.csv',data:new TextEncoder().encode(new TextDecoder().decode(csv).replace('.123456Z','.123457Z'))}],{choice:'backup'});
     check((await db.getBeans()).find(v=>v.id===bean.id).created_at===microDraft.created_at,'fixture differs below displayed millisecond');
     conflict=null;try{await db.updateBean(bean.id,{...microDraft},microDraft);}catch(e){conflict=e;}
     check(conflict instanceof db.EditConflictError,'microsecond-only bean import rejects stale draft');
@@ -91,7 +91,7 @@ export async function checkReviewRemediation({sync, evaluate, waitFor, api, read
       const photoDraft=(await db.getBeans()).find(v=>v.id===bean.id);
       const quote=v=>v==null?'\\N':'"'+String(v).replaceAll('"','""')+'"';
       const replacement=['id,name,roast_date,freeze_date,created_at,photo_jpeg',[bean.id,photoDraft.name,null,'2026-03-01','2024-01-02T03:04:05.123457Z',photo].map(quote).join(',')].join('\n');
-      await db.importData([{target:'beans',name:'beans.csv',data:new TextEncoder().encode(replacement)}]);
+      await db.importData([{target:'beans',name:'beans.csv',data:new TextEncoder().encode(replacement)}],{choice:'backup'});
       const preserved=await hash();conflict=null;
       try{await db.updateBean(bean.id,{...photoDraft},photoDraft);}catch(e){conflict=e;}
       check(conflict instanceof db.EditConflictError&&await hash()===preserved,'imported photo/null/date values cannot be overwritten by stale draft');
@@ -104,7 +104,7 @@ export async function checkReviewRemediation({sync, evaluate, waitFor, api, read
     await db.updateBrewSession(session.id,{...currentSession,brewed_at:'2024-01-02T03:04:05.123456Z'});
     const microSession=(await db.getBrewSessions()).find(v=>v.id===session.id);
     const sessionsCSV=(await db.exportData('csv'))[1];
-    await db.importData([{target:'brew_sessions',name:'sessions.csv',data:new TextEncoder().encode(new TextDecoder().decode(sessionsCSV.data).replace('05.123456','05.123457'))}]);
+    await db.importData([{target:'brew_sessions',name:'sessions.csv',data:new TextEncoder().encode(new TextDecoder().decode(sessionsCSV.data).replace('05.123456','05.123457'))}],{choice:'backup'});
     conflict=null;try{await db.updateBrewSession(session.id,{...microSession},microSession);}catch(e){conflict=e;}
     check(conflict instanceof db.EditConflictError,'microsecond-only session import rejects stale draft');
     const sdraft=(await db.getBrewSessions()).find(v=>v.id===session.id);
@@ -142,7 +142,7 @@ export async function checkReviewRemediation({sync, evaluate, waitFor, api, read
     const legacyCSV=(await db.exportData('csv'))[0].data;
     const legacyParquet=(await db.exportData('parquet'))[0].data;
     const archive=await b.saveBackup(),prepared=await b.prepareBackup(archive.data);
-    check(prepared.manifest.format_version===5 && prepared.manifest.legacy_photo_encoding==='legacy-opaque-v1','explicit versioned compatibility archive');
+    check(prepared.manifest.format_version===6 && prepared.manifest.legacy_photo_encoding==='legacy-opaque-v1','explicit versioned compatibility archive');
     check(prepared.preview.legacyPhotos===true,'compatibility preview');
     await db.closeDB();await db.initDB();
     check((await db.getBeans()).find(v=>v.id===bean.id).photo_jpeg===bean.photo_jpeg,'startup preserves original bytes');
@@ -153,7 +153,7 @@ export async function checkReviewRemediation({sync, evaluate, waitFor, api, read
       check((await db.getBeans()).find(v=>v.id===bean.id).photo_jpeg===bean.photo_jpeg,'historical '+name+' bytes');
     }
     await b.replaceBackup(await b.prepareBackup(before.data));
-    check((await b.prepareBackup((await b.saveBackup()).data)).manifest.format_version===5,'healthy collection uses archive-capable v5');
+    check((await b.prepareBackup((await b.saveBackup()).data)).manifest.format_version===6,'healthy collection uses current format 6');
     // Profile several photo-heavy immutable recoveries against the old value cursor.
     const canvas=document.createElement('canvas');canvas.width=canvas.height=768;
     const ctx=canvas.getContext('2d'),image=ctx.createImageData(768,768);let noise=123456789;

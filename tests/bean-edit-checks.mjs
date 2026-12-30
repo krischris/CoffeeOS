@@ -11,7 +11,7 @@ export async function checkBeanEditing({sync, evaluate, waitFor, api, ready}) {
       yield_g:210.123456789,tds_pct:1.123456789,extraction_pct:19.123456789});
     const csv=['id,name,roast_date,freeze_date,created_at',
       [bean.id,'  Bean to edit  ','2025-01-02','\\\\N','2024-01-02T03:04:00.000123Z'].join(',')].join('\\n');
-    await db.importData([{target:'beans',name:'beans.csv',data:new TextEncoder().encode(csv)}]);
+    await db.importData([{target:'beans',name:'beans.csv',data:new TextEncoder().encode(csv)}],{choice:'backup'});
     return {bean:(await db.getBeans()).find(b=>b.id===bean.id),session};`);
   const selector = `.bean-card[data-bean-id="${seeded.bean.id}"]`;
   const read = () => evaluate(`const db=await getDB();return {

@@ -6,6 +6,7 @@ import type { DriveAccount, RemoteFile } from '../drive';
 import { CommittedWriteError, ImportDataError, DatabaseRuntimeError } from '../db';
 import { confirmBackup, prepareBackup, replaceBackup } from '../backups';
 import type { PreparedBackup } from '../backups';
+import { createMergeChoice, describeMerge, describeResult } from './mergeChoice';
 import { googleDriveClientId } from '../driveConfig';
 import { DriveBackupTrackingError } from '../driveBackupTracking';
 
@@ -53,6 +54,7 @@ export function createDriveView(container: HTMLElement, onImported: () => Promis
   let operation: AbortController | null = null;
   let generation = 0, committing = false, switching = false, enabled = true, connectionChanged = false;
   let history: RemoteFile[] = [], prepared: PreparedBackup | null = null, pinned: RemoteFile | null = null;
+  let choice = createMergeChoice(showCounts);
   let renew: ((account: DriveAccount) => void) | null = null;
   function remember(): void {
     storageUnavailable = Boolean(account && !saveDriveAuthorization(googleDriveClientId, account, enabled));
@@ -66,10 +68,12 @@ export function createDriveView(container: HTMLElement, onImported: () => Promis
     render();
   }
   function clearPreview(): void {
+    choice = createMergeChoice(showCounts);
     prepared = null; pinned = null; find('.drive-preview').hidden = true; find('.drive-confirm').hidden = true;
   }
   function render(): void {
     container.querySelectorAll<HTMLButtonElement>('button').forEach(button => { button.disabled = Boolean(operation); });
+    container.querySelectorAll<HTMLInputElement>('.merge-choice input').forEach(input => { input.disabled = Boolean(operation); });
     connect.disabled = Boolean(operation) ? !renew : Boolean(account);
     connect.textContent = renew ? 'Reconnect to resume transfer' : 'Connect Google Drive';
     sync.disabled = Boolean(operation) || !account;
@@ -103,18 +107,29 @@ export function createDriveView(container: HTMLElement, onImported: () => Promis
     intro.textContent = `Selected snapshot ${pinned.id}, uploaded ${pinned.createdTime}; captured ${prepared.manifest.exported_at}.`;
     box.append(intro);
     if (prepared.manifest.format_version >= 2) {
-      const note = document.createElement('p'); note.textContent = prepared.manifest.format_version === 5 ? 'This backup includes archived beans and WebP photos. Restore with a current CoffeeOS version. Any declared legacy fields and photo bytes are preserved exactly.'
+      const note = document.createElement('p'); note.textContent = prepared.manifest.format_version === 6 ? 'This backup includes edit times, archived beans and WebP photos. Restore with a current CoffeeOS version. Any declared legacy fields and photo bytes are preserved exactly.'
+        : prepared.manifest.format_version === 5 ? 'This backup includes archived beans and WebP photos. Restore with a current CoffeeOS version. Any declared legacy fields and photo bytes are preserved exactly.'
         : prepared.manifest.format_version === 4 ? 'This backup supports WebP photos. Restore with a current CoffeeOS version. Any declared legacy fields and photo bytes are preserved exactly.'
         : prepared.manifest.format_version === 3 ? 'This backup preserves legacy whitespace-only names and IDs, and any damaged photo bytes. Restoring requires CoffeeOS backup format 3 support.' : 'This backup preserves damaged legacy photo bytes. Some photos may not display; restoring requires CoffeeOS backup format 2 support.'; box.append(note);
     }
-    for (const table of ['beans', 'brew_sessions'] as const) {
-      const c = prepared.preview[table], p = document.createElement('p');
-      p.textContent = `${table === 'beans' ? 'Beans' : 'Brew sessions'}: cloud ${c.new + c.updated + c.unchanged}, local ${c.localOnly + c.updated + c.unchanged}; ${c.new} added, ${c.updated} overwritten, ${c.unchanged} unchanged. Merge keeps ${c.localOnly} local-only records; Replace removes them.`;
-      box.append(p);
-    }
+    const counts = document.createElement('div');
+    counts.className = 'merge-counts'; counts.setAttribute('aria-live', 'polite');
     const warning = document.createElement('p');
-    warning.textContent = 'Merge is recommended. Matching cloud IDs overwrite local edits, even if older. Replace adopts exactly this snapshot, including an empty snapshot. Choose an action to confirm.';
-    box.append(warning); box.hidden = false; find('.drive-confirm').hidden = false;
+    warning.textContent = 'Merge is recommended. Replace ignores the choice above and adopts exactly this snapshot, including an empty snapshot. Choose an action to confirm.';
+    box.append(choice.element, counts, warning);
+    showCounts();
+    box.hidden = false; find('.drive-confirm').hidden = false;
+  }
+  /** The counts and button always describe the choice that merging will use. */
+  function showCounts(): void {
+    if (!prepared) return;
+    const comparison = prepared.preview;
+    find('.merge-counts').replaceChildren(...(['beans', 'brew_sessions'] as const).map(table => {
+      const c = comparison[table], shared = c.updated + c.kept + c.unchanged, p = document.createElement('p');
+      p.textContent = `${table === 'beans' ? 'Beans' : 'Brew sessions'}: cloud ${c.new + shared}, local ${c.localOnly + shared}. Merge: ${describeMerge(c, choice.value())}. Merge keeps ${c.localOnly} local-only records; Replace removes them.`;
+      return p;
+    }));
+    find('.drive-merge').textContent = choice.value() === 'backup' ? 'Merge and overwrite' : 'Merge with local collection';
   }
   async function run(task: (client: DriveClient, signal: AbortSignal) => Promise<void>, authorize = false): Promise<void> {
     if (operation) return;
@@ -201,11 +216,12 @@ export function createDriveView(container: HTMLElement, onImported: () => Promis
   }); });
   for (const mode of ['merge', 'replace'] as const) find(`.drive-${mode}`).addEventListener('click', () => {
     if (!prepared) return;
+    const chosen = choice.value();
     void run(async () => {
       committing = true; render();
-      const result = await driveStep(mode === 'merge' ? 'Merge snapshot' : 'Replace snapshot', () => mode === 'merge' ? confirmBackup(prepared!) : replaceBackup(prepared!));
+      const result = await driveStep(mode === 'merge' ? 'Merge snapshot' : 'Replace snapshot', () => mode === 'merge' ? confirmBackup(prepared!, chosen) : replaceBackup(prepared!));
       if ('revision' in result) { prepared!.preview = result; preview(); status.textContent = 'Your collection changed. Review the refreshed counts and confirm again.'; return; }
-      clearPreview(); status.textContent = `${mode === 'merge' ? 'Merged' : 'Replaced with'} ${result.beans} beans and ${result.brew_sessions} brew sessions. No automatic upload was started.`;
+      clearPreview(); status.textContent = `${mode === 'merge' ? `Merged backup. ${describeResult(result, chosen)}` : `Replaced with ${result.beans} beans and ${result.brew_sessions} brew sessions.`} No automatic upload was started.`;
       await driveStep('Refresh app views', onImported);
     });
   });

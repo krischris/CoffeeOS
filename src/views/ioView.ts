@@ -4,6 +4,7 @@ import { backupLimits, confirmBackup, prepareBackup, saveBackup } from '../backu
 import type { PreparedBackup } from '../backups';
 import { createDriveView } from './driveView';
 import { createOfflineStatus } from '../offline';
+import { createMergeChoice, describeMerge, describeResult } from './mergeChoice';
 
 export function createIOView(container: HTMLElement, onImported: () => Promise<void>): void {
   container.innerHTML = `
@@ -21,7 +22,7 @@ export function createIOView(container: HTMLElement, onImported: () => Promise<v
     </section>
     <form class="card io-import" aria-labelledby="import-heading">
       <h2 id="import-heading">Import local backup</h2>
-      <p class="field-hint" id="import-help">Adds new records and overwrites differing matching IDs, even from an older backup. Records absent from the backup stay in your collection.</p>
+      <p class="field-hint" id="import-help">Adds new records. Where this device and the backup differ, the latest edit is kept unless you choose otherwise in the review. Records absent from the backup stay in your collection.</p>
       <fieldset aria-describedby="import-help">
         <label for="import-backup">CoffeeOS backup</label>
         <input id="import-backup" name="backup" type="file" accept=".coffeeos,.zip,application/zip">
@@ -38,13 +39,14 @@ export function createIOView(container: HTMLElement, onImported: () => Promise<v
       <summary>Import an older backup</summary>
       <form class="legacy-import">
         <p>Choose one combined file, or either or both table files. CSV and Parquet can be mixed.</p>
-        <p class="field-hint">Matching IDs are updated; other records stay. Sessions need their beans saved or included. In CSV, unquoted \\N means missing. Historical files without photos keep existing photos.</p>
+        <p class="field-hint">Adds new records; records absent from the files stay. Sessions need their beans saved or included. In CSV, unquoted \\N means missing. Files without photo columns keep existing photos.</p>
         <fieldset>
           <label for="import-beans">Beans file</label><input id="import-beans" name="beans" type="file" accept=".parquet,.csv">
           <label for="import-sessions">Brew sessions file</label><input id="import-sessions" name="brew_sessions" type="file" accept=".parquet,.csv">
           <label for="import-combined">Or one combined file</label><input id="import-combined" name="combined" type="file" accept=".parquet,.csv">
           <label><input type="checkbox" name="preserve_legacy_photos"> Preserve damaged legacy photo bytes (photos may not display)</label>
           <label><input type="checkbox" name="preserve_legacy_text"> Preserve legacy whitespace-only names and IDs exactly</label>
+          <div class="legacy-choice"></div>
           <button class="primary-button" type="submit">Import older files</button>
         </fieldset>
         <p class="legacy-status form-message" role="status" aria-live="polite"></p>
@@ -66,6 +68,10 @@ export function createIOView(container: HTMLElement, onImported: () => Promise<v
   const share = find<HTMLButtonElement>('.share-files');
   let busy = false;
   let prepared: PreparedBackup | null = null;
+  let choice = createMergeChoice(showCounts);
+  // CSV/Parquet files have no review step, so their choice sits next to the import button.
+  const legacyChoice = createMergeChoice();
+  find('.legacy-choice').replaceWith(legacyChoice.element);
   let uploaded: Uint8Array | null = null;
   let file: File | null = null;
   const urls = new Map<string, string>();
@@ -100,7 +106,7 @@ export function createIOView(container: HTMLElement, onImported: () => Promise<v
       let canShare = false;
       try { canShare = typeof navigator.share === 'function' && navigator.canShare?.({ files: [file] }); } catch { /* Download remains available. */ }
       share.hidden = !canShare;
-      exportStatus.textContent = exported.name.includes('-v5') ? 'Backup ready. Archived beans, WebP photos and any declared legacy bytes are preserved. Restore with a current CoffeeOS version. Choose Download or Share.' : exported.name.includes('-webp-v4') ? 'Backup ready. WebP photos and any declared legacy bytes are preserved. Restore with a current CoffeeOS version. Choose Download or Share.' : exported.name.includes('-legacy-fields-v3') ? 'Backup ready. Legacy fields and photo bytes are preserved; restoring requires CoffeeOS backup format 3 support. Choose Download or Share.' : exported.name.includes('-legacy-photos-v2') ? 'Backup ready. Damaged legacy photos are preserved; restoring requires CoffeeOS backup format 2 support. Choose Download or Share.' : 'Backup ready. Choose Download or Share.';
+      exportStatus.textContent = exported.name.includes('-v6') ? 'Backup ready. Edit times, archived beans, WebP photos and any declared legacy bytes are preserved. Restore with a current CoffeeOS version. Choose Download or Share.' : exported.name.includes('-v5') ? 'Backup ready. Archived beans, WebP photos and any declared legacy bytes are preserved. Restore with a current CoffeeOS version. Choose Download or Share.' : exported.name.includes('-webp-v4') ? 'Backup ready. WebP photos and any declared legacy bytes are preserved. Restore with a current CoffeeOS version. Choose Download or Share.' : exported.name.includes('-legacy-fields-v3') ? 'Backup ready. Legacy fields and photo bytes are preserved; restoring requires CoffeeOS backup format 3 support. Choose Download or Share.' : exported.name.includes('-legacy-photos-v2') ? 'Backup ready. Damaged legacy photos are preserved; restoring requires CoffeeOS backup format 2 support. Choose Download or Share.' : 'Backup ready. Choose Download or Share.';
     }).catch(failure => {
       showError(exportError, `Backup could not be prepared. ${detail(failure)}`);
       exportStatus.textContent = file ? 'Your earlier prepared backup is still available.' : '';
@@ -121,25 +127,38 @@ export function createIOView(container: HTMLElement, onImported: () => Promise<v
   function clearPreview(): void {
     prepared = null; preview.hidden = true; preview.replaceChildren();
     confirm.textContent = 'Review backup'; cancel.hidden = true;
+    choice = createMergeChoice(showCounts);
   }
   function showPreview(): void {
     if (!prepared) return;
     preview.replaceChildren();
-    const { manifest, preview: comparison } = prepared;
+    const { manifest } = prepared;
     const info = document.createElement('p');
     info.textContent = `${manifest.exported_at} · ${manifest.producer.name} ${manifest.producer.version}`;
     preview.append(info);
     if (manifest.format_version >= 2) {
-      const note = document.createElement('p'); note.textContent = manifest.format_version === 5 ? 'This backup includes archived beans and WebP photos. Restore with a current CoffeeOS version. Any declared legacy fields and photo bytes are preserved exactly.'
+      const note = document.createElement('p'); note.textContent = manifest.format_version === 6 ? 'This backup includes edit times, archived beans and WebP photos. Restore with a current CoffeeOS version. Any declared legacy fields and photo bytes are preserved exactly.'
+        : manifest.format_version === 5 ? 'This backup includes archived beans and WebP photos. Restore with a current CoffeeOS version. Any declared legacy fields and photo bytes are preserved exactly.'
         : manifest.format_version === 4 ? 'This backup supports WebP photos. Restore with a current CoffeeOS version. Any declared legacy fields and photo bytes are preserved exactly.'
         : manifest.format_version === 3 ? 'Legacy whitespace-only names and IDs, and any damaged photo bytes, will be preserved exactly. Future backups require CoffeeOS backup format 3 support.' : 'Damaged legacy photo bytes will be preserved. Some photos may not display. Future backups require CoffeeOS backup format 2 support.'; preview.append(note);
     }
-    for (const table of ['beans', 'brew_sessions'] as const) {
-      const p = document.createElement('p'), c = comparison[table];
-      p.textContent = `${manifest.tables.find(t => t.name === table)!.row_count} ${table === 'beans' ? 'beans' : 'brew sessions'}: ${c.new} new, ${c.updated} updated, ${c.unchanged} unchanged.`;
-      preview.append(p);
-    }
-    preview.hidden = false; confirm.textContent = 'Import into collection'; cancel.hidden = false;
+    const counts = document.createElement('div');
+    counts.className = 'merge-counts'; counts.setAttribute('aria-live', 'polite');
+    preview.append(choice.element, counts);
+    showCounts();
+    preview.hidden = false; cancel.hidden = false;
+  }
+  /** The counts and button always describe the choice that confirming will use. */
+  function showCounts(): void {
+    if (!prepared) return;
+    const { manifest, preview: comparison } = prepared;
+    // Drive has its own review in this container, so look only inside this one.
+    preview.querySelector('.merge-counts')!.replaceChildren(...(['beans', 'brew_sessions'] as const).map(table => {
+      const p = document.createElement('p');
+      p.textContent = `${manifest.tables.find(t => t.name === table)!.row_count} ${table === 'beans' ? 'beans' : 'brew sessions'}: ${describeMerge(comparison[table], choice.value())}.`;
+      return p;
+    }));
+    confirm.textContent = choice.value() === 'backup' ? 'Import and overwrite' : 'Import into collection';
   }
   async function validate(): Promise<void> {
     clearPreview(); error.hidden = true;
@@ -168,14 +187,15 @@ export function createIOView(container: HTMLElement, onImported: () => Promise<v
     setBusy(true); error.hidden = true; status.textContent = 'Importing backup…';
     void (async () => {
       try {
-        const result = await confirmBackup(prepared!);
+        const chosen = choice.value();
+        const result = await confirmBackup(prepared!, chosen);
         if ('revision' in result) {
           prepared!.preview = result; showPreview();
           status.textContent = 'Your collection changed. Review the refreshed counts and confirm again.';
           return;
         }
         clearPreview(); uploaded = null; form.reset();
-        status.textContent = `Imported ${result.beans} beans and ${result.brew_sessions} brew sessions. Matching IDs were merged; other records were kept.`;
+        status.textContent = `Imported backup. ${describeResult(result, chosen)} Records absent from the backup were kept.`;
         await refreshImported(error);
       } catch (failure) {
         if (failure instanceof CommittedWriteError) {
@@ -185,6 +205,8 @@ export function createIOView(container: HTMLElement, onImported: () => Promise<v
       } finally { setBusy(false); }
     })();
   });
+  // Other files are another import, which starts on the default choice again.
+  for (const field of legacy.querySelectorAll('input[type=file]')) field.addEventListener('change', legacyChoice.reset);
   legacy.addEventListener('submit', event => {
     event.preventDefault(); if (busy) return;
     const legacyError = find('.legacy-error'), legacyStatus = find('.legacy-status');
@@ -193,12 +215,14 @@ export function createIOView(container: HTMLElement, onImported: () => Promise<v
     if (!selected.length || (selected.some(item => item.target === 'combined') && selected.length > 1)) {
       showError(legacyError, 'Choose a combined file, or choose one or both table files.'); return;
     }
+    const chosen = legacyChoice.value();
     setBusy(true); legacyStatus.textContent = 'Reading and merging older backup…';
     void (async () => {
       try {
         const uploads: ImportFile[] = await Promise.all(selected.map(async ({ target, file }) => ({ target, name: file.name, data: new Uint8Array(await file.arrayBuffer()) })));
-        const result = await importData(uploads, { preserveLegacyText: legacy.querySelector<HTMLInputElement>('[name=preserve_legacy_text]')!.checked, preserveLegacyPhotos: legacy.querySelector<HTMLInputElement>('[name=preserve_legacy_photos]')!.checked });
-        legacy.reset(); legacyStatus.textContent = `Imported ${result.beans} ${result.beans === 1 ? 'bean' : 'beans'} and ${result.brew_sessions} brew ${result.brew_sessions === 1 ? 'session' : 'sessions'}.`;
+        const result = await importData(uploads, { choice: chosen, preserveLegacyText: legacy.querySelector<HTMLInputElement>('[name=preserve_legacy_text]')!.checked, preserveLegacyPhotos: legacy.querySelector<HTMLInputElement>('[name=preserve_legacy_photos]')!.checked });
+        const kept = result.applied!.beans.kept + result.applied!.brew_sessions.kept;
+        legacy.reset(); legacyStatus.textContent = `Imported older files. ${describeResult(result, chosen)}${kept ? ' To use the files’ version of the kept records, import again with Override with backup.' : ''}`;
         await refreshImported(legacyError);
       } catch (failure) {
         legacyStatus.textContent = '';

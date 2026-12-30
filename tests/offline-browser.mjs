@@ -125,7 +125,7 @@ async function ready() {
   assert.equal(await sync('return crossOriginIsolated;'), true);
 }
 const state = () => evaluate(`const db=window.__testDB;return {beans:await db.getBeans(),sessions:await db.getBrewSessions(),hash:await db.hashBackupContents((await db.captureDriveSnapshot()).snapshot.data)};`);
-async function coldLaunch(url = base) {
+async function coldLaunch(url = base, expectReady = offline) {
   await evaluate('await window.__testDB.closeDB();');
   // Actually close the old window. Merely navigating to about:blank can keep
   // a controlled document in Firefox's back/forward cache and block activation.
@@ -136,7 +136,7 @@ async function coldLaunch(url = base) {
   await api('/window', {handle:next.handle});
   await api('/url', { url });
   await ready();
-  if (offline) await wait(`window.coffeeosOffline?.state==='ready'`);
+  if (expectReady) await wait(`window.coffeeosOffline?.state==='ready'`);
 }
 async function updateState() {
   return evaluate(`const reg=await navigator.serviceWorker.getRegistration();const worker=reg.installing||reg.waiting;
@@ -231,9 +231,8 @@ try {
   assert.ok(recoveryState.recoveries.length>seeded.recoveries.length,'pre-conversion recovery added');
   for (const backup of seeded.backups) {
     await evaluate(`await window.__testDB.importData(${JSON.stringify(backup)}.map(file=>({...file,data:new Uint8Array(file.data)})));`);
-    const imported=await state();
-    assert.deepEqual(imported.beans,expected.beans.map(bean=>({...bean,photo_jpeg:seeded.beans.find(old=>old.id===bean.id).photo_jpeg??null})));
-    assert.deepEqual(imported.sessions,expected.sessions);expected=imported;
+    // Their edit times are unknown, so this device's records and converted photos stay.
+    assert.deepEqual(await state(),expected);
   }
   const cacheManifest = await evaluate(`const names=await caches.keys(),name=names.find(name=>name.endsWith('${manifests.candidate.id}'));const cache=await caches.open(name);return (await cache.keys()).map(r=>new URL(r.url).pathname);`);
   // Both tested browsers support Wasm exceptions, so the MVP engine is not prepared.
@@ -269,7 +268,7 @@ try {
   await sync(`document.querySelector('#tab-io').click();document.querySelector('.save-backup').click();`);
   await wait(`!document.querySelector('.export-files').hidden`);
   const archive = await evaluate(`const b=window.__testBackups;const file=await b.saveBackup();const prepared=await b.prepareBackup(file.data);return {size:file.data.length,version:prepared.manifest.format_version};`);
-  assert.ok(archive.size > 0); assert.equal(archive.version, 5);
+  assert.ok(archive.size > 0); assert.equal(archive.version, 6);
   await coldLaunch(base + 'index.html');
   assert.deepEqual(await state(), expected);
   await sync(`document.querySelector('#tab-bean-manager').click();`);
@@ -430,8 +429,8 @@ try {
   if (installing.installing && !process.env.TEST_FIREFOX) {
     // Safari stops an installing worker with its last window and leaves the update
     // pending until a newer build is deployed (also with the 3aab895 worker). The
-    // active build must keep working, offline too.
-    offline = true; await coldLaunch(release);
+    // active build must keep working, offline too. Its status stays "preparing".
+    offline = true; await coldLaunch(release, false);
     assert.equal(await sync(`return document.querySelector('meta[name="offline-test-build"]')?.content;`), 'next');
     assert.deepEqual(await state(), releasedState);
     assert.equal(await evaluate('return window.__testDB.getStorageMode();'), mode);

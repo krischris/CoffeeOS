@@ -43,7 +43,7 @@ try {
      const outcome=await evaluate(`const db=await getDB(),b=await getBackups();const before=JSON.stringify({beans:await db.getBeans(),sessions:await db.getBrewSessions()});let error;try{await b.prepareBackup(new Uint8Array(${JSON.stringify(bytes)}));}catch(failure){error=String(failure);}return {error,unchanged:before===JSON.stringify({beans:await db.getBeans(),sessions:await db.getBrewSessions()})};`);
      assert.ok(outcome.error,name);assert.equal(outcome.unchanged,true,name);
    }
-   console.log('PASS 10 independent PyArrow invalid-value/schema archives rejected before mutation');
+   console.log('PASS independent PyArrow invalid-value/schema archives rejected before mutation');
  }
  console.log('Browser storage:',await evaluate('return (await getDB()).getStorageMode();'));
  const result = process.env.TEST_MEMORY_ONLY ? {measurements:await checkBackupStress(evaluate)} : await checkBackups({sync,evaluate,waitFor,reload:async()=>{await api('/refresh',{});await waitFor(`document.querySelector('#app')?.getAttribute('aria-busy') === 'false'`);}});
@@ -54,7 +54,7 @@ try {
    assert.ok(result.roundtrip?.length>0,'Round-trip archive was generated');
  }
  mkdirSync(output,{recursive:true});
- if(result.example)writeFileSync(output+'/example-v5.coffeeos',new Uint8Array(result.example));
+ if(result.example)writeFileSync(output+'/example-v6.coffeeos',new Uint8Array(result.example));
  console.log('Measurements:',result.measurements);
  if(result.roundtrip)writeFileSync(output+'/roundtrip.coffeeos',new Uint8Array(result.roundtrip));
  writeFileSync(output+(process.env.TEST_MEMORY_ONLY ? '/stress.json' : '/measured.json'),JSON.stringify(result.measurements,null,2)+'\n');

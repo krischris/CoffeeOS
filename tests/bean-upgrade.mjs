@@ -39,7 +39,8 @@ try {
       if(original) {
         await db.updateBean(bean.id,{...bean,name:'Old immutable recovery copy'});
         const recoveryFiles=['beans','brew_sessions'].map(target=>({target,name:target+'.parquet',data:original.snapshot.data[target]}));
-        await db.mergeBackupData(recoveryFiles,original.snapshot.counts,await db.previewBackupData(recoveryFiles,original.snapshot.counts));
+        // Builds with edit times keep the later edit unless told otherwise; older ones ignore the choice.
+        await db.mergeBackupData(recoveryFiles,original.snapshot.counts,await db.previewBackupData(recoveryFiles,original.snapshot.counts),false,false,'backup');
         recoveries.push(...await db.listImportRecoveries());
         if(!recoveries.length)throw Error('Previous build did not retain the overwritten records');
         for(const copy of recoveries)recoveryHashes.push(await db.hashBackupContents((await db.readImportRecovery(copy.key)).data));
@@ -54,6 +55,8 @@ try {
         legacyPhoto=(await db.getBeans()).find(value=>value.id===id);
         if(legacyPhoto?.photo_jpeg!=='data:image/jpeg;base64,/9j/')throw Error('Previous build did not preserve the damaged historical photo');
       }
+      // A build with archived beans also has to keep one archived.
+      if('archived_at' in bean)await db.setBeanArchived((await db.addBean({name:'Archived before the upgrade'})).id,true);
       const backups=[];
       for(const format of ['csv','parquet'])backups.push((await db.exportData(format,false)).map((f,i)=>({target:i?'brew_sessions':'beans',name:f.name,data:Array.from(f.data)})));
       return {bean, other, legacyPhoto, backups, recoveries, recoveryHashes, beans:await db.getBeans(), sessions:await db.getBrewSessions()};`);
@@ -74,14 +77,19 @@ try {
     // Every pre-archive build reopens its unchanged storage after a failed archive
     // upgrade: recovery copies precede one combined ALTER, including direct v1/v2 upgrades.
     const predatesArchive = !('archived_at' in seeded.bean);
+    // Records of a build without edit times have none to keep, and an upgrade invents none.
+    const knowsEditTimes = () => evaluate('return Boolean((await (await getDB()).captureDriveSnapshot()).snapshot.editTimes);');
+    const predatesEditTime = !Buffer.from(seeded.backups[0][0].data).toString().split('\n')[0].includes('updated_at');
     // Copies are immutable and kept after a failed attempt, and every copy precedes
     // the combined ALTER. Inject both copy failures before either ALTER failure so
     // each fault meets a copy it still has to write (REV-20261129-01-F1).
     const injected = [
       ...(needsPhotoMigration ? [['failPhotoMigration', 'copy']] : []),
       ...(predatesArchive ? [['failArchiveMigration', 'copy']] : []),
+      ...(predatesEditTime ? [['failEditTimeMigration', 'copy']] : []),
       ...(mode === 'opfs' && needsPhotoMigration ? [['failPhotoMigration', 'alter']] : []),
       ...(mode === 'opfs' && predatesArchive ? [['failArchiveMigration', 'alter']] : []),
+      ...(mode === 'opfs' && predatesEditTime ? [['failEditTimeMigration', 'alter']] : []),
     ];
     for (const [fault, failure] of injected) {
       faults[fault] = failure;
@@ -100,10 +108,10 @@ try {
       await api('/url', {url:'about:blank'});
       faults.build = 'candidate';
     }
-    faults.failPhotoMigration = faults.failArchiveMigration = '';
+    faults.failPhotoMigration = faults.failArchiveMigration = faults.failEditTimeMigration = '';
     // REV-20261230-01-F1: closing the tab after the ALTER commit leaves it in the WAL,
     // which this engine cannot replay while opening. The next start must recover it.
-    if (mode === 'opfs' && predatesArchive) {
+    if (mode === 'opfs' && predatesEditTime) {
       faults.failCheckpoint = true;
       await api('/url', {url:base});
       await waitFor(`document.querySelector('.startup-status[role="alert"]')`);
@@ -126,7 +134,9 @@ try {
     const convertsJPEG = Boolean(seeded.bean.photo_jpeg) && !('photo_webp' in seeded.bean);
     if(convertsJPEG) assert.ok(expected.beans.find(bean=>bean.id===seeded.bean.id).photo_webp,'old readable JPEG was converted');
     else assert.deepEqual(expected.beans.find(bean=>bean.id===seeded.bean.id),{photo_jpeg:null,photo_webp:null,archived_at:null,...seeded.bean},'already migrated builds preserve photo fields');
-    assert.ok(expected.beans.every(bean=>bean.archived_at===null),'upgraded beans start active');
+    if(predatesArchive) assert.ok(expected.beans.every(bean=>bean.archived_at===null),'upgraded beans start active');
+    else assert.equal(expected.beans.filter(bean=>bean.archived_at).length,1,'an archived bean stays archived');
+    assert.equal(await knowsEditTimes(),!predatesEditTime,'an upgrade, including its photo conversion, invents no edit times');
     for(const bean of expected.beans)if(bean.photo_webp){
       assert.ok(bean.photo_webp.startsWith('data:image/webp;base64,'));
       assert.ok(Buffer.from(bean.photo_webp.split(',')[1],'base64').length<=100000);
@@ -149,27 +159,32 @@ try {
       if(convertsJPEG) assert.notEqual(hashes[0],hashes[1],'explicit JPEG conversion changes only photo representation');
       else assert.equal(hashes[0],hashes[1],'recent-build content fingerprint is unchanged');
       // The immutable pre-archive copy holds the collection exactly as the previous build left it.
-      const archiveRecovery=await evaluate(`const db=await getDB();
+      const migrationCopy=key=>evaluate(`const db=await getDB();
         const store=await new Promise((resolve,reject)=>{const r=indexedDB.open('coffeos-snapshots',1);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
-        const record=await new Promise((resolve,reject)=>{const r=store.transaction('snapshots').objectStore('snapshots').get('schema-v3-before-archive');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+        const record=await new Promise((resolve,reject)=>{const r=store.transaction('snapshots').objectStore('snapshots').get('${key}');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
         store.close();return record?await db.hashBackupContents(record):null;`);
+      const archiveRecovery=await migrationCopy('schema-v3-before-archive');
+      assert.equal(await migrationCopy('schema-v4-before-edit-time'),predatesEditTime?hashes[1]:null,'schema-v4-before-edit-time retains the pre-upgrade collection, only when needed');
       if(predatesArchive) assert.equal(archiveRecovery,hashes[1],'schema-v3-before-archive retains the pre-upgrade collection');
       else assert.equal(archiveRecovery,null,'a build that already has archived beans needs no archive recovery copy');
     }
-    for (const backup of seeded.backups) {
-      await evaluate(`await (await getDB()).importData(${JSON.stringify(backup)}.map(f => ({...f, data:new Uint8Array(f.data)})),{preserveLegacyPhotos:true,preserveLegacyText:true});`);
-      expected.beans=expected.beans.map(bean=>({...bean,photo_jpeg:seeded.beans.find(old=>old.id===bean.id).photo_jpeg??null}));
-      assert.deepEqual(await state(), expected);
+    // Old backups have no known edit times. By default they leave this device as it is.
+    // An override shows their photos again; without photo columns, photos stay.
+    for (const choice of ['latest', 'backup']) for (const backup of seeded.backups) {
+      await evaluate(`await (await getDB()).importData(${JSON.stringify(backup)}.map(f => ({...f, data:new Uint8Array(f.data)})),{preserveLegacyPhotos:true,preserveLegacyText:true,choice:'${choice}'});`);
+      if (choice === 'backup' && seeded.beans.every(bean => 'photo_jpeg' in bean)) expected.beans=expected.beans.map(bean=>{
+        const old=seeded.beans.find(item=>item.id===bean.id);return {...bean,photo_jpeg:old.photo_jpeg,photo_webp:old.photo_webp??null};});
+      assert.deepEqual(await state(), expected, `${choice} import of an old backup`);
     }
     const legacyExport=await evaluate(`const b=await getBackups();return (await b.prepareBackup((await b.saveBackup()).data)).manifest.format_version;`);
-    assert.equal(legacyExport,5,'previous-build whitespace fields and damaged photos export readable format 5');
+    assert.equal(legacyExport,6,'previous-build whitespace fields and damaged photos export readable format 6');
     await evaluate(`const b=await getBackups(),db=await getDB();const saved=await b.saveBackup(),hash=await db.hashBackupContents((await db.captureDriveSnapshot()).snapshot.data);await b.replaceBackup(await b.prepareBackup(saved.data));if(await db.hashBackupContents((await db.captureDriveSnapshot()).snapshot.data)!==hash)throw Error('v3 upgrade roundtrip changed records');`);
     if(seeded.legacyPhoto) {
       await evaluate(`await (await getDB()).deleteBean('${seeded.legacyPhoto.id}');`);
       expected.beans=expected.beans.filter(bean=>bean.id!==seeded.legacyPhoto.id);
       seeded.beans=seeded.beans.filter(bean=>bean.id!==seeded.legacyPhoto.id);
     }
-    console.log('PASS previous-build photo fields survive replacement/reload, old CSV/Parquet imports and format 5 export; JPEG conversion:',convertsJPEG);
+    console.log('PASS previous-build photo fields survive replacement/reload, old CSV/Parquet imports and format 6 export; JPEG conversion:',convertsJPEG);
     await evaluate(`await (await getDB()).closeDB();`);
     const beforeFailure = await durableState(evaluate);
     faults.failStartup = true;
@@ -196,6 +211,7 @@ try {
     expected.sessions=expected.sessions.filter(item=>item.bean_id!=='\t');
     const added = await evaluate(`const db=await getDB();const bean=await db.addBean({name:'After upgrade'});
       const session=await db.addBrewSession({bean_id:bean.id,dose_g:null,water_g:null,time_str:null,temp_c:null,grind_um:null,comment:'new',yield_g:null,tds_pct:null,extraction_pct:null});return {bean,session};`);
+    assert.equal(await knowsEditTimes(),true,'new records have a known edit time');
     expected.beans.unshift(added.bean); expected.sessions.unshift({...added.session, bean_name:added.bean.name});
     await evaluate(`const db=await getDB();await db.updateBean(${JSON.stringify(added.bean.id)},{...${JSON.stringify(added.bean)},name:'Edited after upgrade'});`);
     expected.beans=expected.beans.map(bean=>bean.id===added.bean.id?{...bean,name:'Edited after upgrade'}:bean);

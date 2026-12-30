@@ -685,3 +685,9 @@ button:disabled { opacity: 0.65; cursor: wait; }
 .collection-warning:not([hidden]) { position: relative; z-index: 6; padding: 12px; background: var(--surface); }
 .io-legacy label:has([type="checkbox"]) { display: flex; align-items: center; gap: 12px; }
 .io-legacy input[type="checkbox"] { width: 44px; flex: 0 0 44px; }
+
+.merge-choice { margin: 16px 0; font-size: 14px; }
+.merge-choice > p { margin: 0 0 8px; font-weight: 600; }
+.merge-choice label { display: flex; align-items: center; gap: 12px; margin: 0 0 8px; font-weight: 400; }
+.merge-choice input[type="radio"] { width: 44px; height: 44px; flex: 0 0 44px; margin: 0; }
+.merge-choice .field-hint { display: block; margin-top: 2px; }

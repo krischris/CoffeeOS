@@ -92,7 +92,7 @@ export async function runDriveSelfTests(): Promise<DriveCheck[]> {
       .upload('folder', bytes, 'test-backup', 'test.coffeeos'); assert(posts === 1);
   });
   await test('Logical hash is stored and verified with upload completion', async () => {
-    for (const version of [1, 2] as const) for (const kept of [true, false]) {
+    for (const version of [1, 2, 3, 4] as const) for (const kept of [true, false]) {
       let posts = 0;
       const api = client(async (_url, init) => {
         if (init?.method === 'POST') {

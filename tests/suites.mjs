@@ -17,23 +17,25 @@ for (const browser of browsers) {
   }));
   if (browser === 'firefox') suites.push(node('db-firefox-mvp', 'db-browser', { ...dev, env: { TEST_MVP: '1' } }));
   for (const [id, file] of [
-    ['review', 'review-browser'], ['photos', 'photo-browser'], ['backups', 'backups-browser'],
+    ['review', 'review-browser'], ['photos', 'photo-browser'], ['merge', 'merge-browser'], ['backups', 'backups-browser'],
     ['drive', 'drive-browser'], ['authorization', 'drive-authorization'], ['diagnostics', 'drive-diagnostics'],
-  ]) suites.push(node(`${id}-${browser}`, file, { ...(['review', 'photos'].includes(id) ? currentProduction : dev),
+  ]) suites.push(node(`${id}-${browser}`, file, { ...(['review', 'photos', 'merge'].includes(id) ? currentProduction : dev),
     ...(id === 'drive' ? { includes: ['tests/driveChecks.ts'] } : {}),
     ...(id === 'backups' ? { depends: ['python-fixture'] } : {}),
   }));
   suites.push({ id: `python-roundtrip-${browser}`, browser, file: 'tests/backup-interoperability.py', python: true,
-    args: ['$BACKUP_DIR/example-v5.coffeeos'], depends: [`backups-${browser}`] });
+    args: ['$BACKUP_DIR/example-v6.coffeeos'], depends: [`backups-${browser}`] });
   suites.push(node(`isolation-${browser}`, 'drive-isolation', {
     browser, resources: ['preview', browser], depends: ['build'], port: 5176,
   }));
-  // Keep schema-v1, pre-WebP photo conversion, the pre-archive schema-v3 release
-  // and the preceding build covered. `HEAD` can already contain the newest schema.
+  // Keep schema-v1, pre-WebP photo conversion, the pre-archive schema-v3 release, the
+  // released schema-v4 build without edit times and the preceding build covered.
+  // `HEAD` can already contain the newest schema.
   for (const [baseline, ref] of [
     ['legacy', '2ccf66cbf840e9455d54f8b31d57b4df944e3bf6'],
     ['jpeg', '3046c70175be042f50d15facda44a4c9191b95f9'],
-    ['archive', '1c1bfccc2a8de4e7a49a9b9669e5dd0a8971df2e'], ['recent', 'HEAD'],
+    ['archive', '1c1bfccc2a8de4e7a49a9b9669e5dd0a8971df2e'],
+    ['edit-time', '3aab8951389db09f99f15ef59760f37aae226622'], ['recent', 'HEAD'],
   ]) {
     suites.push(node(`upgrade-${baseline}-${browser}`, 'bean-upgrade', {
       browser, resources: [browser], port: 5175, env: { TEST_PREVIOUS_REF: ref },
@@ -45,7 +47,7 @@ for (const browser of browsers) {
 }
 // Safari 27.3 and later select OPFS for a new collection. The default Safari suites
 // keep IndexedDB, the saved backend of existing collections; these cover OPFS.
-for (const id of ['review', 'photos', 'upgrade-legacy', 'upgrade-jpeg', 'upgrade-archive', 'upgrade-recent']) {
+for (const id of ['review', 'photos', 'merge', 'upgrade-legacy', 'upgrade-jpeg', 'upgrade-archive', 'upgrade-edit-time', 'upgrade-recent']) {
   const suite = suites.find(item => item.id === `${id}-safari`);
   suites.push({ ...suite, id: `${id}-opfs-safari`, env: { ...suite.env, TEST_STORAGE_MODE: 'opfs' } });
 }

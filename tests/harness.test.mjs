@@ -18,8 +18,9 @@ test('routine runs select Safari only; Firefox and profiling require explicit op
   assert.ok(defaults.some(suite => suite.id === 'upgrade-legacy-safari'));
   assert.ok(defaults.some(suite => suite.id === 'upgrade-jpeg-safari'));
   assert.ok(defaults.some(suite => suite.id === 'upgrade-archive-safari'));
+  assert.ok(defaults.some(suite => suite.id === 'upgrade-edit-time-safari'));
   assert.ok(defaults.some(suite => suite.id === 'offline-safari'));
-  for (const id of ['offline', 'review', 'photos', 'upgrade-legacy', 'upgrade-jpeg', 'upgrade-archive', 'upgrade-recent']) {
+  for (const id of ['offline', 'review', 'photos', 'merge', 'upgrade-legacy', 'upgrade-jpeg', 'upgrade-archive', 'upgrade-edit-time', 'upgrade-recent']) {
     assert.ok(defaults.some(suite => suite.id === `${id}-opfs-safari` && suite.env.TEST_STORAGE_MODE === 'opfs'), `${id} covers Safari on OPFS`);
   }
   assert.ok(defaults.some(suite => suite.id === 'python-roundtrip-safari'));
@@ -67,7 +68,7 @@ test('a missing registered entry is a coverage failure', t => {
 
 test('registered opt-in matrix retains both persistence backends and historical/recent upgrades', () => {
   for (const browser of ['safari', 'firefox']) {
-    for (const id of ['db', 'production', 'review', 'photos', 'backups', 'drive', 'authorization', 'diagnostics', 'isolation', 'offline', 'upgrade-legacy', 'upgrade-jpeg', 'upgrade-archive', 'upgrade-recent']) {
+    for (const id of ['db', 'production', 'review', 'photos', 'merge', 'backups', 'drive', 'authorization', 'diagnostics', 'isolation', 'offline', 'upgrade-legacy', 'upgrade-jpeg', 'upgrade-archive', 'upgrade-edit-time', 'upgrade-recent']) {
       assert.ok(registeredSuites.some(suite => suite.id === `${id}-${browser}`), `${id}-${browser}`);
     }
   }

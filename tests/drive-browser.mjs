@@ -87,10 +87,10 @@ try {
     const expected=await state();const saved=await db.captureDriveSnapshot();
     const first=await d.syncDrive(client,c.signal);check(!first.imported&&window.__drivePosts===1,'populated upload');check(await state()===expected,'upload no mutation');
     const hash=await db.hashBackupContents(saved.snapshot.data);
-    check(window.__driveCloud[0].remote.appProperties.contentSha256V1===hash,'uploaded logical hash');
+    check(window.__driveCloud[0].remote.appProperties.contentSha256V4===hash,'uploaded logical hash');
     const repeat=await d.syncDrive(client,c.signal);
     check(repeat.message.includes('Already backed up')&&window.__drivePosts===1&&window.__driveDownloads===0,'unchanged metadata-only skip');
-    delete window.__driveCloud[0].remote.appProperties.contentSha256V1;
+    delete window.__driveCloud[0].remote.appProperties.contentSha256V4;
     const legacy=await d.syncDrive(client,c.signal);
     check(legacy.message.includes('Already backed up')&&window.__drivePosts===1&&window.__driveDownloads===1,'legacy validated comparison skips upload');
     const legacyBytes=window.__driveCloud[0].bytes;
@@ -98,7 +98,7 @@ try {
     await rejects(()=>d.syncDrive(client,c.signal),'corrupt legacy comparison');
     check(window.__drivePosts===1&&await state()===expected,'corrupt comparison never uploads or mutates');
     window.__driveCloud[0].bytes=legacyBytes;
-    window.__driveCloud[0].remote.appProperties.contentSha256V1=hash;
+    window.__driveCloud[0].remote.appProperties.contentSha256V4=hash;
     const archiveHash=window.__driveCloud[0].remote.appProperties.archiveSha256;
     window.__driveCloud[0].remote.appProperties.archiveSha256='0'.repeat(64);
     await rejects(()=>d.syncDrive(client,c.signal),'inconsistent remote checksums');
@@ -228,12 +228,12 @@ try {
     if(textCase)await db.importData([{target:'beans',name:'beans.csv',data:new TextEncoder().encode('id,name,roast_date,freeze_date,created_at\nlegacy-drive-text,"\t",\\N,\\N,2024-01-02T03:04:05.123456Z\n')}],{preserveLegacyText:true});
     const preserving=await b.saveBackup(),entries=zip.unzipSync(preserving.data),manifest=JSON.parse(new TextDecoder().decode(entries['manifest.json']));
     delete manifest.legacy_photo_encoding;delete manifest.text_encoding;entries['manifest.json']=new TextEncoder().encode(JSON.stringify(manifest));
-    const oldBytes=zip.zipSync(entries,{level:0}),oldHash=await b.sha256(oldBytes),contentHash=await db.hashBackupContents((await db.captureDriveSnapshot()).snapshot.data);
-    window.__uiCloud=[{bytes:oldBytes,remote:{id:'old-unreadable-photo',createdTime:'2024-01-01T00:00:00Z',size:String(oldBytes.length),sha256Checksum:oldHash,appProperties:{coffeeosKind:'snapshot-v1',backupId:manifest.backup_id,archiveSha256:oldHash,contentSha256V1:contentHash}}}];
+    const oldBytes=zip.zipSync(entries,{level:0}),oldHash=await b.sha256(oldBytes),{snapshot}=await db.captureDriveSnapshot(),contentHash=await db.hashBackupContents(snapshot.data);
+    window.__uiCloud=[{bytes:oldBytes,remote:{id:'old-unreadable-photo',createdTime:'2024-01-01T00:00:00Z',size:String(oldBytes.length),sha256Checksum:oldHash,appProperties:{coffeeosKind:'snapshot-v1',backupId:manifest.backup_id,archiveSha256:oldHash,[snapshot.editTimes?'contentSha256V4':'contentSha256V1']:contentHash}}}];
     const posts=window.__uiPosts,c=new AbortController(),client=new d.DriveClient({token:'fake',expiresAt:Date.now()+3600000,sub:'test',email:'test@example.invalid'},c.signal);
     const result=await d.syncDrive(client,c.signal);
     if(!result.message.includes('Uploaded')||window.__uiPosts!==posts+1)throw Error('Unreadable format 1 with equal content hash must be replaced by a new preserving snapshot');
-    const newest=window.__uiCloud.at(-1);if((await b.prepareBackup(newest.bytes)).manifest.format_version!==5)throw Error('Drive replacement must use the current compatibility format');
+    const newest=window.__uiCloud.at(-1);if((await b.prepareBackup(newest.bytes)).manifest.format_version!==6)throw Error('Drive replacement must use the current compatibility format');
     const repeated=await d.syncDrive(client,c.signal);if(!repeated.message.includes('Already backed up')||window.__uiPosts!==posts+1)throw Error('Readable preserving snapshot skips repeated upload and restores exact records');
     const exact=await db.hashBackupContents((await db.captureDriveSnapshot()).snapshot.data);
     for(const bean of await db.getBeans())await db.deleteBean(bean.id);
@@ -242,7 +242,7 @@ try {
     if(window.__uiCloud.length!==2)throw Error('Old unreadable cloud archive must be retained');
     await b.replaceBackup(await b.prepareBackup(before.data));
   `);
-  console.log('PASS legacy-photo/text Drive sync uploads readable format 4 over an equal-hash archive with missing legacy contracts, retains old files and skips repeated upload and restores exact records');
+  console.log('PASS legacy-photo/text Drive sync uploads the current readable format over an equal-hash archive with missing legacy contracts, retains old files and skips repeated upload and restores exact records');
   await checkDriveRecoveryView({evaluate});
   await checkDriveRetention({evaluate,api,ready:()=>wait(`document.querySelector('#app')?.getAttribute('aria-busy')==='false'`)});
 } finally { if(session) await api('',undefined,'DELETE'); }

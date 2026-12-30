@@ -95,7 +95,7 @@ export async function photoChecks({sync, evaluate, waitFor, openBeans, api, read
     if(!misplaced)throw Error('JPEG field must keep its meaning');
     return {format:prepared.manifest.format_version,schema:prepared.manifest.data_schema_version,
       encoding:prepared.manifest.photo_encoding,column:prepared.manifest.tables.find(t=>t.name==='beans').columns.find(c=>c.name==='photo_webp')};`);
-  assert.equal(archive.format,5);assert.equal(archive.schema,3);assert.equal(archive.encoding,'jpeg-webp-v1');
+  assert.equal(archive.format,6);assert.equal(archive.schema,4);assert.equal(archive.encoding,'jpeg-webp-v1');
   assert.deepEqual(archive.column,{name:'photo_webp',logical_type:'webp_data_url',nullable:true});
   assert.deepEqual(await state(),before,'malformed photo failures do not mutate records');
   await sync(`document.querySelector('[data-bean-id="${bean.id}"] summary').click();`);

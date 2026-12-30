@@ -23,4 +23,9 @@ export const webpBackupColumns: Record<BackupTable, BackupColumn[]> = {
 export const archivedBackupColumns: Record<BackupTable, BackupColumn[]> = {
   ...webpBackupColumns, beans: [...webpBackupColumns.beans, column('archived_at', 'timestamp_us_utc')],
 };
+/** Schema 4 appends the last edit time to both tables; NULL means unknown. */
+export const editedBackupColumns: Record<BackupTable, BackupColumn[]> = {
+  beans: [...archivedBackupColumns.beans, column('updated_at', 'timestamp_us_utc')],
+  brew_sessions: [...archivedBackupColumns.brew_sessions, column('updated_at', 'timestamp_us_utc')],
+};
 export const sessionForeignKeys = [{ columns: ['bean_id'], references: { table: 'beans', columns: ['id'] } }];

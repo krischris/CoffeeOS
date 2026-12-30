@@ -24,7 +24,8 @@ export async function checkBackups({sync,evaluate,waitFor,reload}) {
  const source=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
  const photo=await (await import('/src/photos.ts')).compressBeanPhoto(new File([source],'photo.png',{type:'image/png'}));
  await db.addBean({name:'Photo',photo_webp:photo});
- // Format 5 carries archived state: the example archives the bean without sessions.
+ // The example archives the bean without sessions. That bean and the photo bean have
+ // known edit times; the imported records' edit times stay unknown.
  const archivedBean=await db.setBeanArchived('no-sessions',true);
  check(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(archivedBean.archived_at),'archived_at uses the UTC millisecond form');
  check((await db.setBeanArchived('no-sessions',true)).archived_at===archivedBean.archived_at,'repeating archive keeps its timestamp');
@@ -35,8 +36,9 @@ export async function checkBackups({sync,evaluate,waitFor,reload}) {
  check(backups.inspectArchive(exported.data).every(e=>e.method===0),'STORE export');
  const manifest=JSON.parse(new TextDecoder().decode(unzipped['manifest.json']));
  check(manifest.tables[0].row_count===3 && manifest.tables[1].row_count===2,'counts');
- check(manifest.format_version===5&&manifest.data_schema_version===3&&manifest.photo_encoding==='jpeg-webp-v1'&&exported.name.endsWith('-v5.coffeeos'),'format 5 manifest');
- same(manifest.tables.find(t=>t.name==='beans').columns.at(-1),{name:'archived_at',logical_type:'timestamp_us_utc',nullable:true},'archived_at column contract');
+ check(manifest.format_version===6&&manifest.data_schema_version===4&&manifest.photo_encoding==='jpeg-webp-v1'&&exported.name.endsWith('-v6.coffeeos'),'format 6 manifest');
+ same(manifest.tables.find(t=>t.name==='beans').columns.at(-2),{name:'archived_at',logical_type:'timestamp_us_utc',nullable:true},'archived_at column contract');
+ for(const table of manifest.tables)same(table.columns.at(-1),{name:'updated_at',logical_type:'timestamp_us_utc',nullable:true},'updated_at column contract');
  prepared=await backups.prepareBackup(exported.data);
  check(prepared.preview.beans.unchanged===3 && prepared.preview.brew_sessions.unchanged===2,'unchanged counts');
  await backups.confirmBackup(prepared);await backups.confirmBackup(prepared);same(await state(),expected,'repeat no duplication');
@@ -47,8 +49,8 @@ export async function checkBackups({sync,evaluate,waitFor,reload}) {
  const invalid=[
  ['truncated',exported.data.subarray(0,exported.data.length-4)],['junk',new Uint8Array([1,2,3])],
  ['version',changedManifest(m=>m.format_version=2)],['schema version',changedManifest(m=>m.data_schema_version=2)],
- ['format 4 label on schema 3 tables',changedManifest(m=>{m.format_version=4;m.data_schema_version=2;m.tables.find(t=>t.name==='beans').columns.pop();})],
- ['future version',changedManifest(m=>{m.format_version=6;m.data_schema_version=4;})],
+ ['format 5 label on schema 4 tables',changedManifest(m=>{m.format_version=5;m.data_schema_version=3;for(const t of m.tables)t.columns.pop();})],
+ ['future version',changedManifest(m=>{m.format_version=7;m.data_schema_version=5;})],
  ['hash',changedManifest(m=>m.tables[0].sha256='0'.repeat(64))],['count',changedManifest(m=>m.tables[0].row_count=999)],
  ['unit',changedManifest(m=>m.tables[1].columns[3].unit='kg')],['columns',changedManifest(m=>m.tables[0].columns.reverse())],
  ['negative',changedManifest(m=>m.tables[0].byte_length=-1)],['unsafe',changedManifest(m=>m.tables[0].row_count=Number.MAX_SAFE_INTEGER+1)],
@@ -91,58 +93,58 @@ export async function checkBackups({sync,evaluate,waitFor,reload}) {
  check(exported.data.length>0 && files[0].data.length>0,'detached upload');
  // Save old archive; change a matching bean and a session with extra precision via legacy fixture.
  await db.importData([{target:'beans',name:'beans.csv',data:new TextEncoder().encode(beanCSV.replace('咖啡 ☕','Changed bean'))},
- {target:'brew_sessions',name:'sessions.csv',data:new TextEncoder().encode(sessionCSV.replace('Line 1','Changed comment'))}]);
+ {target:'brew_sessions',name:'sessions.csv',data:new TextEncoder().encode(sessionCSV.replace('Line 1','Changed comment'))}],{choice:'backup'});
  const changed=await state();
  check(changed.beans.find(b=>b.id==='no-sessions').archived_at===archivedBean.archived_at,'historical CSV without archived_at keeps local archived state');
- prepared=await backups.prepareBackup(exported.data);check(prepared.preview.beans.updated===1 && prepared.preview.brew_sessions.updated===1,'updated counts');
+ prepared=await backups.prepareBackup(exported.data);check(prepared.preview.beans.kept===1 && prepared.preview.brew_sessions.kept===1,'the changes are later than the backup');
  await db.addBean({name:'Intervening bean'});
- const stale=await backups.confirmBackup(prepared);check('revision'in stale,'stale preview applied');
+ const stale=await backups.confirmBackup(prepared,'backup');check('revision'in stale,'stale preview applied');
  prepared.preview=stale;
  const beforeMerge=await state();
  const recoveriesBefore=await db.listImportRecoveries();
  const add=IDBObjectStore.prototype.add;
  IDBObjectStore.prototype.add=function(){throw new Error('Injected recovery quota');};
- try{await rejected(()=>backups.confirmBackup(prepared),'recovery failure');}finally{IDBObjectStore.prototype.add=add;}
+ try{await rejected(()=>backups.confirmBackup(prepared,'backup'),'recovery failure');}finally{IDBObjectStore.prototype.add=add;}
  same(await state(),beforeMerge,'recovery failure changed live data');
  same(await db.listImportRecoveries(),recoveriesBefore,'failed copy overwrote recovery');
  // A failure on the second live table must roll back updates on the first.
  const duck=window.__testConnection ?? (await import(performance.getEntriesByType('resource').find(r=>r.name.includes('/.vite/deps/@duckdb_duckdb-wasm.js')).name)).AsyncDuckDBConnection;
  const query=duck.prototype.query;
  duck.prototype.query=function(sql){if(sql.startsWith('UPDATE brew_sessions SET'))return Promise.reject(new Error('Injected second-table failure'));return query.call(this,sql);};
- try{await rejected(()=>backups.confirmBackup(prepared),'atomic failure');}finally{duck.prototype.query=query;}
+ try{await rejected(()=>backups.confirmBackup(prepared,'backup'),'atomic failure');}finally{duck.prototype.query=query;}
  same(await state(),beforeMerge,'transaction rollback');
  // SQL COMMIT rejection must not publish the candidate IndexedDB snapshot.
  if(db.getStorageMode()==='indexeddb'){
    const originalQuery=duck.prototype.query;
    duck.prototype.query=function(sql){if(sql==='COMMIT')return Promise.reject(new Error('Injected COMMIT failure'));return originalQuery.call(this,sql);};
-   try{await rejected(()=>backups.confirmBackup(prepared),'COMMIT failure');}finally{duck.prototype.query=originalQuery;}
+   try{await rejected(()=>backups.confirmBackup(prepared,'backup'),'COMMIT failure');}finally{duck.prototype.query=originalQuery;}
    same(await state(),beforeMerge,'COMMIT rollback');
    await db.closeDB();await db.initDB();same(await state(),beforeMerge,'COMMIT failure reload preserved original snapshot');
  }
- await backups.confirmBackup(prepared);
+ await backups.confirmBackup(prepared,'backup');
  const merged=await state();check(merged.beans.length===4,'missing local bean deleted');
  same(merged.sessions,expected.sessions,'exact sessions');
  check(merged.beans.find(b=>b.id==='portable').name==='咖啡 ☕','merge bean');
  const recoveries=await db.listImportRecoveries();check(recoveries.length>=recoveriesBefore.length+2,'immutable recovery copies');
  const recovery=await backups.packageBackup(await db.readImportRecovery(recoveries[0].key));
- const recoveryPreview=await backups.prepareBackup(recovery.data);check(recoveryPreview.preview.beans.updated===1,'recovery downloadable');
+ const recoveryPreview=await backups.prepareBackup(recovery.data);check(recoveryPreview.preview.beans.kept===1,'recovery downloadable');
  const repeat=await backups.prepareBackup(exported.data);await backups.confirmBackup(repeat);same(await state(),merged,'idempotent');
  // A snapshot transaction abort after SQL commit must preserve the previous durable
  // snapshot and surface the committed-warning class, with live data still refreshed.
  if(db.getStorageMode()==='indexeddb'){
-   await db.importData([{target:'beans',name:'beans.csv',data:new TextEncoder().encode(beanCSV.replace('咖啡 ☕','Changed before IDB abort'))}]);
+   await db.importData([{target:'beans',name:'beans.csv',data:new TextEncoder().encode(beanCSV.replace('咖啡 ☕','Changed before IDB abort'))}],{choice:'backup'});
    const pending=await backups.prepareBackup(exported.data);
    const originalPut=IDBObjectStore.prototype.put, originalQuery=duck.prototype.query;
    let snapshotTx;
    IDBObjectStore.prototype.put=function(value,key){if(key==='tables-v1')snapshotTx=this.transaction;return originalPut.call(this,value,key);};
    duck.prototype.query=function(sql){const result=originalQuery.call(this,sql);return sql==='COMMIT'?result.then(value=>{snapshotTx.abort();return value;}):result;};
    let warning;
-   try{await backups.confirmBackup(pending);}catch(error){warning=error;}finally{IDBObjectStore.prototype.put=originalPut;duck.prototype.query=originalQuery;}
+   try{await backups.confirmBackup(pending,'backup');}catch(error){warning=error;}finally{IDBObjectStore.prototype.put=originalPut;duck.prototype.query=originalQuery;}
    check(warning instanceof db.CommittedWriteError,'post-commit IDB abort must warn');
    same(await state(),merged,'committed live collection');
    await db.closeDB();await db.initDB();
    check((await state()).beans.find(b=>b.id==='portable').name==='Changed before IDB abort','aborted IDB transaction kept previous durable snapshot');
-   await backups.confirmBackup(await backups.prepareBackup(exported.data));
+   await backups.confirmBackup(await backups.prepareBackup(exported.data),'backup');
    same(await state(),merged,'explicit retry after reopening old durable snapshot');
  }
  // Restore the archive into a genuinely empty isolated snapshot database, preserving the real dataset.
@@ -246,11 +248,11 @@ export async function checkBackups({sync,evaluate,waitFor,reload}) {
  await waitFor(`document.querySelector('#io > div').getAttribute('aria-busy') === 'false'`);
  assert.match(await sync(`return document.querySelector('.import-status').textContent;`),/Imported/);
  // A post-commit durability error must refresh data, clear selection and discourage retry.
- await evaluate(String.raw`await(await getDB()).importData([{target:'beans',name:'change.csv',data:new TextEncoder().encode('id,name,roast_date,freeze_date,created_at\nportable,UI changed,\\N,\\N,2026-10-25T10:20:30.123456Z\n')}]);
+ await evaluate(String.raw`await(await getDB()).importData([{target:'beans',name:'change.csv',data:new TextEncoder().encode('id,name,roast_date,freeze_date,created_at\nportable,UI changed,\\N,\\N,2026-10-25T10:20:30.123456Z\n')}],{choice:'backup'});
  const t=new DataTransfer();t.items.add(new File([window.__selected],'valid.coffeeos'));const input=document.querySelector('#import-backup');input.files=t.files;input.dispatchEvent(new Event('change'));`);
  await waitFor(`document.querySelector('#io > div').getAttribute('aria-busy') === 'false'`);
  await evaluate(`const d=await import(performance.getEntriesByType('resource').find(r=>r.name.includes('/.vite/deps/@duckdb_duckdb-wasm.js')).name);const original=d.AsyncDuckDB.prototype.flushFiles;window.__restoreFlush=()=>{d.AsyncDuckDB.prototype.flushFiles=original;};d.AsyncDuckDB.prototype.flushFiles=async()=>{throw new Error('Injected committed flush failure');};`);
- await sync(`document.querySelector('.io-import').requestSubmit();`);
+ await sync(`document.querySelector('.backup-preview input[value=backup]').click();document.querySelector('.io-import').requestSubmit();`);
  await waitFor(`document.querySelector('#io > div').getAttribute('aria-busy') === 'false'`);
  await sync(`window.__restoreFlush();`);
  assert.match(await sync(`return document.querySelector('.import-error').textContent;`),/already in your collection.*Do not submit/);

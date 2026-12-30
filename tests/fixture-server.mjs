@@ -2,11 +2,11 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { resolve, extname } from 'node:path';
 export async function startFixtureServer(root, initialBuild = 'candidate') {
-  const faults = {build: initialBuild, failStartup: false, failPhotoMigration: '', failArchiveMigration: '', failCheckpoint: false, holdStartup: false, failWorker: ''};
+  const faults = {build: initialBuild, failStartup: false, failPhotoMigration: '', failArchiveMigration: '', failEditTimeMigration: '', failCheckpoint: false, holdStartup: false, failWorker: ''};
   const mime = {'.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm'};
   const server = createServer(async (req, res) => {
     try {
-      const {build, failStartup, failPhotoMigration, failArchiveMigration, failCheckpoint, holdStartup, failWorker} = faults;
+      const {build, failStartup, failPhotoMigration, failArchiveMigration, failEditTimeMigration, failCheckpoint, holdStartup, failWorker} = faults;
       const requested = new URL(req.url, 'http://localhost');
       const path = requested.pathname;
       if (!path.startsWith('/CoffeeOS/')) { res.writeHead(404).end(); return; }
@@ -28,6 +28,7 @@ export async function startFixtureServer(root, initialBuild = 'candidate') {
       if (relative === 'index.html' && failStartup) data = Buffer.from(data.toString().replace('<head>', "<head><script>window.__nativeIndexedDBOpen=indexedDB.open;indexedDB.open = () => {throw new Error('Injected upgrade permission failure');};</script>"));
       if (relative === 'index.html' && failPhotoMigration) data = Buffer.from(data.toString().replace('<head>', `<head><script>window.__failPhotoMigration=${failPhotoMigration === 'alter'}; const put=IDBObjectStore.prototype.put; IDBObjectStore.prototype.put=function(value,key){if(${failPhotoMigration === 'copy'} && key==='schema-v1-before-photos') throw new Error('Injected recovery-copy failure');return put.call(this,value,key);};</script>`));
       if (relative === 'index.html' && failArchiveMigration) data = Buffer.from(data.toString().replace('<head>', `<head><script>window.__failArchiveMigration=${failArchiveMigration === 'alter'}; const put=IDBObjectStore.prototype.put; IDBObjectStore.prototype.put=function(value,key){if(${failArchiveMigration === 'copy'} && key==='schema-v3-before-archive') throw new Error('Injected archive recovery-copy failure');return put.call(this,value,key);};</script>`));
+      if (relative === 'index.html' && failEditTimeMigration) data = Buffer.from(data.toString().replace('<head>', `<head><script>window.__failEditTimeMigration=${failEditTimeMigration === 'alter'}; const put=IDBObjectStore.prototype.put; IDBObjectStore.prototype.put=function(value,key){if(${failEditTimeMigration === 'copy'} && key==='schema-v4-before-edit-time') throw new Error('Injected edit-time recovery-copy failure');return put.call(this,value,key);};</script>`));
       if (relative === 'index.html' && failCheckpoint) data = Buffer.from(data.toString().replace('<head>', '<head><script>window.__failCheckpoint=true;</script>'));
       // Pause startup right after it read the saved backend, until the page is restored.
       if (relative === 'index.html' && holdStartup) data = Buffer.from(data.toString().replace('<head>', `<head><script>

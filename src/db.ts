@@ -7,7 +7,7 @@ import ehParquet from './vendor/duckdb/eh/parquet.duckdb_extension.wasm?url';
 import mvpParquet from './vendor/duckdb/mvp/parquet.duckdb_extension.wasm?url';
 import type { Bean, BrewSession } from './types';
 
-import { compressBeanPhoto, UnreadablePhotoError, isBeanPhoto, isValidJPEGPhoto, isValidWebPPhoto } from './photos';
+import { checkPhoto, compressBeanPhoto, UnreadablePhotoError, isBeanPhoto, isValidJPEGPhoto, isValidWebPPhoto } from './photos';
 import { backupLimits } from './backupContract';
 import { sha256 } from './hash';
 
@@ -890,7 +890,9 @@ export interface ImportFile { target: DataTarget; name: string; data: Uint8Array
 /** Who wins where this device and a backup both have a record and the two differ. */
 export type MergeChoice = 'latest' | 'backup';
 /** Rows read; `applied` counts what a merge did with them. */
-export interface ImportResult { beans: number; brew_sessions: number; applied?: Record<typeof tables[number], AppliedCounts> }
+export interface ImportResult { beans: number; brew_sessions: number; applied?: Record<typeof tables[number], AppliedCounts>; skippedPhotos?: SkippedPhotos }
+/** Backup photos that "Keep latest changes" did not give to a bean without one. */
+export interface SkippedPhotos { unreadable: number; unchecked: number }
 export class ImportDataError extends Error {}
 
 // One schema drives explicit projections and casts; uploaded column order is irrelevant.
@@ -954,7 +956,7 @@ export function appliedCounts(counts: MergeCounts, choice: MergeChoice): Applied
   const { new: added, updated, kept, unchanged } = counts;
   return choice === 'backup' ? { new: added, updated: updated + kept, kept: 0, unchanged } : { new: added, updated, kept, unchanged };
 }
-export interface ImportPreview { webpSchema?: boolean; archivedSchema?: boolean; editTimeSchema?: boolean; legacyPhotos?: boolean; legacyText?: boolean; revision: number; beans: MergeCounts; brew_sessions: MergeCounts }
+export interface ImportPreview { webpSchema?: boolean; archivedSchema?: boolean; editTimeSchema?: boolean; legacyPhotos?: boolean; legacyText?: boolean; skippedPhotos?: SkippedPhotos; revision: number; beans: MergeCounts; brew_sessions: MergeCounts }
 export interface RecoveryInfo { key: string; created_at: string }
 interface RecoveryRecord extends BackupSnapshot { version: 1 }
 const recoveryPrefix = 'import-recovery-v1:';
@@ -1130,24 +1132,43 @@ export function readImportRecovery(key: string): Promise<BackupSnapshot> {
 
 const differs = (columns: readonly string[]) => `(${columns.map(key => `i."${key}" IS DISTINCT FROM e."${key}"`).join(' OR ')})`;
 
+/** Find the photos that beans without one may take: neither edit time is known, and this
+ * browser can show the photo. A photo it cannot show would only keep out a later good one. */
+async function findUsablePhotos(connection: duckdb.AsyncDuckDBConnection): Promise<SkippedPhotos | null> {
+  await connection.query('CREATE TEMP TABLE incoming_usable_photos (id VARCHAR, photo_webp BOOLEAN, photo_jpeg BOOLEAN)');
+  const candidates = await queryRows<{ id: string; photo_webp: string | null; photo_jpeg: string | null }>(connection,
+    `SELECT i.id, i.photo_webp, i.photo_jpeg FROM incoming_beans i JOIN beans e ON e.id = i.id
+      WHERE i.updated_at IS NULL AND e.updated_at IS NULL AND e.photo_webp IS NULL AND e.photo_jpeg IS NULL
+        AND (i.photo_webp IS NOT NULL OR i.photo_jpeg IS NOT NULL)`);
+  const skipped = { unreadable: 0, unchecked: 0 };
+  for (const { id, photo_webp, photo_jpeg } of candidates) {
+    // Once the decoder fails, do not wait for it again for every remaining photo.
+    const check = async (photo: string | null) => photo === null ? 'none' : skipped.unchecked ? 'unchecked' : checkPhoto(photo);
+    const webp = await check(photo_webp), jpeg = await check(photo_jpeg);
+    if (webp === 'usable' || jpeg === 'usable') {
+      const statement = await connection.prepare('INSERT INTO incoming_usable_photos VALUES (?, CAST(? AS BOOLEAN), CAST(? AS BOOLEAN))');
+      try { await statement.query(id, String(webp === 'usable'), String(jpeg === 'usable')); } finally { await statement.close(); }
+    } else skipped[webp === 'unchecked' || jpeg === 'unchecked' ? 'unchecked' : 'unreadable']++;
+  }
+  return skipped.unreadable || skipped.unchecked ? skipped : null;
+}
+
 /** The one definition of who wins, for previews, their currency check and every merge.
  * Beans and sessions are decided separately, each whole record at once:
  * - `new`: only the incoming file has it.
  * - `unchanged`: every compared field matches; `retimed` also takes a later known edit time.
  * - `incoming`: the incoming edit is later. A known edit time is later than an unknown one.
  * - `photo`: neither edit time is known. This device's bean stays, but it has no photo and
- *   takes the usable one from the file.
+ *   takes the one from the file (see findUsablePhotos).
  * - `device`: this device's record stays. "Override with backup" replaces it instead. */
 type MergeOutcome = 'new' | 'unchanged' | 'retimed' | 'incoming' | 'photo' | 'device';
 async function planMerge(connection: duckdb.AsyncDuckDBConnection, table: typeof tables[number], compared: readonly string[]): Promise<Record<MergeOutcome, number>> {
   const later = 'i.updated_at IS NOT NULL AND (e.updated_at IS NULL OR i.updated_at > e.updated_at)';
-  const photo = `i.updated_at IS NULL AND e.updated_at IS NULL AND e.photo_webp IS NULL AND e.photo_jpeg IS NULL
-    AND (i.photo_webp IS NOT NULL OR (i.photo_jpeg IS NOT NULL AND i.id NOT IN (SELECT id FROM incoming_damaged_photos)))`;
   await connection.query(`CREATE TEMP TABLE merge_${table} AS SELECT i.id, CASE
     WHEN e.id IS NULL THEN 'new'
     WHEN NOT ${differs(compared)} THEN CASE WHEN ${later} THEN 'retimed' ELSE 'unchanged' END
     WHEN ${later} THEN 'incoming'
-    ${table === 'beans' ? `WHEN ${photo} THEN 'photo'` : ''}
+    ${table === 'beans' ? `WHEN i.id IN (SELECT id FROM incoming_usable_photos) THEN 'photo'` : ''}
     ELSE 'device' END AS outcome
     FROM incoming_${table} i LEFT JOIN ${table} e ON e.id = i.id`);
   const plan: Record<MergeOutcome, number> = { new: 0, unchanged: 0, retimed: 0, incoming: 0, photo: 0, device: 0 };
@@ -1167,8 +1188,8 @@ async function applyMerge(connection: duckdb.AsyncDuckDBConnection, table: typeo
     await update(`${fields}, updated_at = ${editTime(`'${new Date().toISOString()}'`, `${table}.updated_at`, 'i.updated_at')}`, ['incoming', 'photo', 'device']);
   } else {
     await update(`${fields}, updated_at = i.updated_at`, ['incoming']);
-    if (table === 'beans') await update(`photo_webp = i.photo_webp,
-      photo_jpeg = CASE WHEN i.id IN (SELECT id FROM incoming_damaged_photos) THEN NULL ELSE i.photo_jpeg END`, ['photo']);
+    if (table === 'beans') await update(['photo_webp', 'photo_jpeg']
+      .map(key => `${key} = CASE WHEN i.id IN (SELECT id FROM incoming_usable_photos WHERE ${key}) THEN i.${key} END`).join(', '), ['photo']);
   }
   await update('updated_at = i.updated_at', ['retimed']);
   await connection.query(`INSERT INTO ${table} SELECT i.* FROM incoming_${table} i JOIN merge_${table} m ON m.id = i.id WHERE m.outcome = 'new'`);
@@ -1351,21 +1372,16 @@ function processImport(files: ImportFile[], archive?: { legacyText?: boolean; le
       if (legacyText && !(archive?.legacyText || preserveLegacyText)) {
         throw new ImportDataError('Required names and IDs cannot contain only whitespace. For a historical CSV/Parquet backup, enable preservation of legacy whitespace fields to retain their original values.');
       }
-      const photos = await queryRows<{ id: string; photo_jpeg: string }>(connection, 'SELECT id, photo_jpeg FROM incoming_beans WHERE photo_jpeg IS NOT NULL');
+      const photos = await queryRows<{ photo_jpeg: string }>(connection, 'SELECT photo_jpeg FROM incoming_beans WHERE photo_jpeg IS NOT NULL');
       const webpPhotos = await queryRows<{ photo_webp: string }>(connection, 'SELECT photo_webp FROM incoming_beans WHERE photo_webp IS NOT NULL');
       if (webpPhotos.some(row => !isValidWebPPhoto(row.photo_webp))) throw new ImportDataError('The beans file contains an invalid WebP photo.');
-      const damagedPhotos = photos.filter(row => !isValidJPEGPhoto(row.photo_jpeg));
-      const legacyPhotos = damagedPhotos.length > 0;
+      const legacyPhotos = photos.some(row => !isValidJPEGPhoto(row.photo_jpeg));
       if (photos.some(row => !row.photo_jpeg.startsWith('data:image/jpeg;base64,') || !isBeanPhoto(row.photo_jpeg)) || (legacyPhotos && !(archive?.legacyPhotos || preserveLegacyPhotos))) throw new ImportDataError('The beans file contains an invalid JPEG photo. For a historical CSV/Parquet backup, enable preservation of damaged legacy photos to retain the original bytes.');
       const [orphans] = await queryRows<{ count: number }>(connection,
         `SELECT CAST(count(*) AS INTEGER) AS count FROM incoming_brew_sessions s
           WHERE ${archive ? '' : 'NOT EXISTS (SELECT 1 FROM beans b WHERE b.id = s.bean_id) AND '}NOT EXISTS (SELECT 1 FROM incoming_beans b WHERE b.id = s.bean_id)`);
       if (orphans!.count) throw new ImportDataError('Some sessions refer to missing beans. Include their beans file in this import.');
-      await connection.query('CREATE TEMP TABLE incoming_damaged_photos (id VARCHAR)');
-      if (damagedPhotos.length) {
-        const statement = await connection.prepare('INSERT INTO incoming_damaged_photos VALUES (?)');
-        try { for (const row of damagedPhotos) await statement.query(row.id); } finally { await statement.close(); }
-      }
+      const skippedPhotos = await findUsablePhotos(connection);
       // Merges never compare or write a column the file lacks. Both photo columns describe
       // one photo, though: a file from before WebP says which photo a bean had.
       const hasPhotos = importedOptional.beans.has('photo_jpeg') || importedOptional.beans.has('photo_webp');
@@ -1390,7 +1406,7 @@ function processImport(files: ImportFile[], archive?: { legacyText?: boolean; le
       if (archive) {
         const preview = { revision: collectionRevision, ...(importedOptional.beans.has('photo_webp') ? { webpSchema: true } : {}),
           ...(importedOptional.beans.has('archived_at') ? { archivedSchema: true } : {}), ...(importedOptional.beans.has('updated_at') ? { editTimeSchema: true } : {}),
-          ...(legacyText ? { legacyText: true } : {}), ...(legacyPhotos ? { legacyPhotos: true } : {}), ...merged } as ImportPreview;
+          ...(legacyText ? { legacyText: true } : {}), ...(legacyPhotos ? { legacyPhotos: true } : {}), ...(skippedPhotos ? { skippedPhotos } : {}), ...merged } as ImportPreview;
         if (archive.verify) {
           archive.verify.signal.throwIfAborted();
           const [local] = await queryRows<TableCounts>(connection, `SELECT
@@ -1413,6 +1429,7 @@ function processImport(files: ImportFile[], archive?: { legacyText?: boolean; le
           return preview;
         }
       }
+      if (!archive?.replace && choice === 'latest' && skippedPhotos) counts.skippedPhotos = skippedPhotos;
       if (!archive?.replace) counts.applied = { beans: appliedCounts(merged.beans, choice), brew_sessions: appliedCounts(merged.brew_sessions, choice) };
       if (!archive?.replace && additions + overwrites === 0) {
         await connection.query('ROLLBACK');
@@ -1439,7 +1456,7 @@ function processImport(files: ImportFile[], archive?: { legacyText?: boolean; le
         await connection.query(`DROP TABLE incoming_${table}`);
         await connection.query(`DROP TABLE merge_${table}`);
       }
-      await connection.query('DROP TABLE incoming_damaged_photos');
+      await connection.query('DROP TABLE incoming_usable_photos');
       archive?.empty?.signal.throwIfAborted();
       archive?.empty?.onCommit?.();
       await commitTransaction(state);

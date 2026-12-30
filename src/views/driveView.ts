@@ -6,7 +6,7 @@ import type { DriveAccount, RemoteFile } from '../drive';
 import { CommittedWriteError, ImportDataError, DatabaseRuntimeError } from '../db';
 import { confirmBackup, prepareBackup, replaceBackup } from '../backups';
 import type { PreparedBackup } from '../backups';
-import { createMergeChoice, describeMerge, describeResult } from './mergeChoice';
+import { createMergeChoice, describeMerge, describeResult, describeSkippedPhotos } from './mergeChoice';
 import { googleDriveClientId } from '../driveConfig';
 import { DriveBackupTrackingError } from '../driveBackupTracking';
 
@@ -128,7 +128,7 @@ export function createDriveView(container: HTMLElement, onImported: () => Promis
       const c = comparison[table], shared = c.updated + c.kept + c.unchanged, p = document.createElement('p');
       p.textContent = `${table === 'beans' ? 'Beans' : 'Brew sessions'}: cloud ${c.new + shared}, local ${c.localOnly + shared}. Merge: ${describeMerge(c, choice.value())}. Merge keeps ${c.localOnly} local-only records; Replace removes them.`;
       return p;
-    }));
+    }), describeSkippedPhotos(comparison.skippedPhotos, choice.value()));
     find('.drive-merge').textContent = choice.value() === 'backup' ? 'Merge and overwrite' : 'Merge with local collection';
   }
   async function run(task: (client: DriveClient, signal: AbortSignal) => Promise<void>, authorize = false): Promise<void> {

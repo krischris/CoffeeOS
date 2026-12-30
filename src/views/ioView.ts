@@ -4,7 +4,7 @@ import { backupLimits, confirmBackup, prepareBackup, saveBackup } from '../backu
 import type { PreparedBackup } from '../backups';
 import { createDriveView } from './driveView';
 import { createOfflineStatus } from '../offline';
-import { createMergeChoice, describeMerge, describeResult } from './mergeChoice';
+import { createMergeChoice, describeMerge, describeResult, describeSkippedPhotos } from './mergeChoice';
 
 export function createIOView(container: HTMLElement, onImported: () => Promise<void>): void {
   container.innerHTML = `
@@ -157,7 +157,7 @@ export function createIOView(container: HTMLElement, onImported: () => Promise<v
       const p = document.createElement('p');
       p.textContent = `${manifest.tables.find(t => t.name === table)!.row_count} ${table === 'beans' ? 'beans' : 'brew sessions'}: ${describeMerge(comparison[table], choice.value())}.`;
       return p;
-    }));
+    }), describeSkippedPhotos(comparison.skippedPhotos, choice.value()));
     confirm.textContent = choice.value() === 'backup' ? 'Import and overwrite' : 'Import into collection';
   }
   async function validate(): Promise<void> {

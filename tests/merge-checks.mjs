@@ -32,7 +32,9 @@ const helpers = String.raw`
     try{return (await b.packageBackup((await db.captureDriveSnapshot()).snapshot)).data;}finally{Connection.prototype.query=query;}
   };
   const webp='data:image/webp;base64,UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA';
-  const jpeg='data:image/jpeg;base64,/9j/4AECAwT/2Q==',otherJPEG='data:image/jpeg;base64,/9j/4AQDAgH/2Q==',damaged='data:image/jpeg;base64,/9j/';
+  const paint=color=>{const canvas=document.createElement('canvas');canvas.width=canvas.height=8;const context=canvas.getContext('2d');context.fillStyle=color;context.fillRect(0,0,8,8);return canvas.toDataURL('image/jpeg');};
+  // "unreadable" has valid start and end markers but no image data (REV-20261230-06-F2).
+  const jpeg=paint('#321'),otherJPEG=paint('#876'),unreadable='data:image/jpeg;base64,/9j/4AECAwT/2Q==',damaged='data:image/jpeg;base64,/9j/';
   const start=await b.saveBackup();
   for(const bean of await db.getBeans())await db.deleteBean(bean.id);
   const empty=await b.saveBackup();
@@ -65,6 +67,7 @@ export async function checkMergeRules({evaluate}) {
     pair('beans','photo-taken',bean('photo-taken','Device',null),bean('photo-taken','Backup',null,null,jpeg),'photo');
     pair('beans','photo-only',bean('photo-only','Same',null),bean('photo-only','Same',null,webp),'photo');
     pair('beans','photo-damaged',bean('photo-damaged','Device',null),bean('photo-damaged','Backup',null,null,damaged),'device');
+    pair('beans','photo-unreadable',bean('photo-unreadable','Device',null),bean('photo-unreadable','Backup',null,null,unreadable),'device');
     pair('beans','photo-both',bean('photo-both','Device',null),bean('photo-both','Backup',null,webp,damaged),'photo');
     // Equal content is unchanged and keeps the later known edit time.
     for(const [id,mine,theirs] of [['same-later',T1,T2],['same-earlier',T2,T1],['same-gains',null,T1],['same-keeps',T1,null],['same-unknown',null,null]]){
@@ -110,6 +113,7 @@ export async function checkMergeRules({evaluate}) {
       const copies=new Set((await db.listImportRecoveries()).map(copy=>copy.key)),before=new Date().toISOString().replace('T',' ').slice(0,-1);
       const outcome=await importFrom(source,choice);
       same(outcome.applied,applied(choice),label+'result matches the preview');
+      same(outcome.skippedPhotos,choice==='latest'?{unreadable:2,unchecked:0}:undefined,label+'photos that cannot be shown');
       const after=await rows();
       if(choice==='backup')for(const [table,records] of Object.entries(after))for(const [id,record] of Object.entries(records)){
         if(!['only','new','same'].includes(winners[table][id])){check(record.updated_at>=before,label+id+' counts as edited now');record.updated_at='now';}
@@ -196,6 +200,36 @@ export async function checkOldBackupMerges({evaluate}) {
         const {beans}=await rows();same([shown(beans.one),shown(beans.two)],[jpeg,otherJPEG],'merged old backups keep both photos');orders.push(order.length);
       }
     }
+    // REV-20261230-06-F2: a photo that cannot be shown never takes the place of a good one.
+    const slot=async photos=>{const webpPhoto=photos.webp??null;await clear();await load([bean('slot','Backup',null,webpPhoto,photos.jpeg??null)]);return saveOld(...columns[4]);};
+    const blank=await slot({jpeg:unreadable}),broken=await slot({jpeg:damaged}),good=await slot({webp}),goodJPEG=await slot({jpeg});
+    // A WebP can also have a valid structure without decodable data.
+    const emptyWebP=await slot({webp:'data:image/webp;base64,'+btoa('RIFF\x18\0\0\0WEBPVP8L\x0b\0\0\0\x2f\xff\xff\xff\xff'+'\xff'.repeat(6)+'\0')});
+    const merge=async archive=>b.confirmBackup(await b.prepareBackup(archive)),slotPhoto=async()=>shown((await rows()).beans.slot);
+    const reset=async()=>{await clear();await load([bean('slot','Device',null)]);};
+    for(const [bad,photo,expected] of [[blank,good,webp],[broken,goodJPEG,jpeg],[emptyWebP,good,webp]])for(const order of [[bad,photo],[photo,bad],[bad,bad,photo,bad]]){
+      await reset();for(const archive of order)await merge(archive);
+      check(await slotPhoto()===expected,'a good photo is kept or added whatever the order');
+    }
+    await reset();const refused=await b.prepareBackup(blank);
+    same([refused.preview.beans.updated,refused.preview.beans.kept,refused.preview.skippedPhotos],[0,1,{unreadable:1,unchecked:0}],'the preview explains an unreadable photo');
+    // Override and Replace still restore the exact bytes.
+    await b.confirmBackup(refused,'backup');check(await slotPhoto()===unreadable,'override restores the exact photo bytes');
+    await reset();await b.replaceBackup(await b.prepareBackup(broken));check(await slotPhoto()===damaged,'replace restores the exact photo bytes');
+    // A decoder that fails for now stores nothing and marks nothing; the next import adds the photo.
+    const decode=HTMLImageElement.prototype.decode;
+    for(const failure of [()=>Promise.reject(new DOMException('No memory','EncodingError')),()=>Promise.reject(Error('Decoder unavailable'))]){
+      await reset();const before=await hash();
+      HTMLImageElement.prototype.decode=failure;
+      let blocked;try{blocked=await merge(good);}finally{HTMLImageElement.prototype.decode=decode;}
+      same([blocked.applied.beans.kept,blocked.skippedPhotos],[1,{unreadable:0,unchecked:1}],'a failing decoder is not a damaged photo');
+      check(await hash()===before,'a failing decoder changes nothing');
+      await merge(good);check(await slotPhoto()===webp,'a later import adds the photo');
+    }
+    // One brief failure is not taken for damage.
+    let calls=0;HTMLImageElement.prototype.decode=function(){return ++calls===1?Promise.reject(new DOMException('Busy','EncodingError')):decode.call(this);};
+    try{await reset();await merge(good);}finally{HTMLImageElement.prototype.decode=decode;}
+    check(await slotPhoto()===webp,'a brief decoder failure is retried');
     // A CSV from before photos has no photo column, so not even an override touches the photo.
     await clear();await load([bean('plain','Device',T1,webp,null,T1)]);
     const plain=[{target:'beans',name:'beans.csv',data:encode(beanKeys.slice(0,5),[bean('plain','File',null)])}];
@@ -274,8 +308,8 @@ export async function checkEditTimes({evaluate}) {
 /** The review and the older-files form: default choice, visible counts and outdated previews. */
 export async function checkMergeChoice({evaluate, sync, waitFor}) {
   await evaluate(helpers + String.raw`
-    await clear();await load([bean('older','Backup',T1),bean('photo','Backup',null)]);window.__mergeBackup=(await b.saveBackup()).data;
-    await clear();await load([bean('older','Device',T2),bean('photo','Device',null,webp)]);window.__mergeStart=start;`);
+    await clear();await load([bean('older','Backup',T1),bean('photo','Backup',null,null,unreadable)]);window.__mergeBackup=(await b.saveBackup()).data;
+    await clear();await load([bean('older','Device',T2),bean('photo','Device',null)]);window.__mergeStart=start;`);
   const names = () => evaluate(`return Object.fromEntries((await (await getDB()).getBeans()).map(bean=>[bean.id,bean.name]));`);
   const idle = () => waitFor(`document.querySelector('#io > div').getAttribute('aria-busy') === 'false'`);
   const choose = async () => {
@@ -285,18 +319,19 @@ export async function checkMergeChoice({evaluate, sync, waitFor}) {
   };
   const review = () => sync(`const preview=document.querySelector('.backup-preview');return {hidden:preview.hidden,
     choice:preview.querySelector('input:checked')?.value,counts:preview.querySelector('.merge-counts p')?.textContent,button:document.querySelector('.confirm-backup').textContent};`);
+  const skipped = () => sync(`return document.querySelector('.backup-preview .merge-counts').textContent.includes('1 photo in the backup cannot be shown, so it is not added.');`);
   const pick = value => sync(`document.querySelector('.backup-preview input[value=${value}]').click();`);
   const submit = async () => {await sync(`document.querySelector('.io-import').requestSubmit();`); await idle();};
   const latest = {hidden: false, choice: 'latest', counts: '2 beans: 0 added, 0 updated, 2 kept from this device, 0 unchanged.', button: 'Import into collection'};
   const backup = {hidden: false, choice: 'backup', counts: '2 beans: 0 added, 2 overwritten, 0 unchanged.', button: 'Import and overwrite'};
   await sync(`document.querySelector('#tab-io').click();`);
-  await choose(); assert.deepEqual(await review(), latest);
-  await pick('backup'); assert.deepEqual(await review(), backup);
+  await choose(); assert.deepEqual(await review(), latest); assert.equal(await skipped(), true);
+  await pick('backup'); assert.deepEqual(await review(), backup); assert.equal(await skipped(), false, 'an override restores that photo too');
   assert.match(await sync(`return document.querySelector('.backup-preview .merge-choice').textContent;`), /Newer changes and photos on this device can be lost/);
   // Going back to the default imports under the default, whatever was selected before.
   await pick('latest'); assert.deepEqual(await review(), latest);
   await submit(); assert.deepEqual(await names(), {older: 'Device', photo: 'Device'});
-  assert.match(await sync(`return document.querySelector('.import-status').textContent;`), /Imported backup\. Beans: 0 added, 0 updated, 2 kept from this device/);
+  assert.match(await sync(`return document.querySelector('.import-status').textContent;`), /Imported backup\. Beans: 0 added, 0 updated, 2 kept from this device.*cannot be shown/);
   // A change after the preview asks again, with fresh counts for the same choice.
   await choose(); await pick('backup');
   await evaluate(`await (await getDB()).deleteBean('photo');`);

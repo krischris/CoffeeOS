@@ -56,6 +56,34 @@ export function isValidWebPPhoto(value: string): boolean {
 
 export function isValidBeanPhoto(value: string): boolean { return isValidJPEGPhoto(value) || isValidWebPPhoto(value); }
 
+const knownGoodPhoto = 'data:image/webp;base64,UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA';
+
+/** False if the browser rejects the image data; other failures and a stalled decoder throw. */
+async function decodes(photo: string): Promise<boolean> {
+  const image = new Image();
+  image.src = photo;
+  let timer: ReturnType<typeof setTimeout>;
+  const stalled = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Photo decoding stalled.')), 10_000); });
+  try {
+    await Promise.race([image.decode(), stalled]);
+    return image.naturalWidth > 0;
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'EncodingError') return false;
+    throw error;
+  } finally { clearTimeout(timer!); }
+}
+
+/** Whether this browser can show a stored photo. It reports damaged data and a decoder short
+ * of resources alike, so a photo is `unreadable` only if it fails twice while a known good
+ * one decodes. Anything else is `unchecked`: worth another try later. */
+export async function checkPhoto(photo: string): Promise<'usable' | 'unreadable' | 'unchecked'> {
+  try {
+    if (await decodes(photo)) return 'usable';
+    if (!await decodes(knownGoodPhoto)) return 'unchecked';
+    return await decodes(photo) ? 'usable' : 'unreadable';
+  } catch { return 'unchecked'; }
+}
+
 /** The image itself cannot be decoded, unlike an encoder or resource failure worth retrying. */
 export class UnreadablePhotoError extends Error {}
 

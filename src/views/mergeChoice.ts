@@ -1,5 +1,5 @@
 import { appliedCounts } from '../db';
-import type { AppliedCounts, ImportResult, MergeChoice, MergeCounts } from '../db';
+import type { AppliedCounts, ImportResult, MergeChoice, MergeCounts, SkippedPhotos } from '../db';
 
 const options: [MergeChoice, string, string][] = [
   ['latest', 'Keep latest changes', 'The version edited last is kept. If the backup’s edit time is unknown, this device’s version stays.'],
@@ -43,7 +43,16 @@ function describeApplied(counts: AppliedCounts, choice: MergeChoice): string {
 export function describeMerge(counts: MergeCounts, choice: MergeChoice): string {
   return describeApplied(appliedCounts(counts, choice), choice);
 }
+/** Explain why beans without a photo stay without one, or an empty string. */
+export function describeSkippedPhotos(skipped: SkippedPhotos | undefined, choice: MergeChoice): string {
+  if (!skipped || choice === 'backup') return '';
+  const say = (count: number, one: string, many: string) => count === 0 ? [] : [count === 1 ? one : many.replace('#', String(count))];
+  return [
+    ...say(skipped.unreadable, '1 photo in the backup cannot be shown, so it is not added.', '# photos in the backup cannot be shown, so they are not added.'),
+    ...say(skipped.unchecked, '1 photo could not be checked just now, so it is not added. Import again later to add it.', '# photos could not be checked just now, so they are not added. Import again later to add them.'),
+  ].join(' ');
+}
 /** What a finished merge did. */
 export function describeResult(result: ImportResult, choice: MergeChoice): string {
-  return `Beans: ${describeApplied(result.applied!.beans, choice)}. Brew sessions: ${describeApplied(result.applied!.brew_sessions, choice)}.`;
+  return `Beans: ${describeApplied(result.applied!.beans, choice)}. Brew sessions: ${describeApplied(result.applied!.brew_sessions, choice)}. ${describeSkippedPhotos(result.skippedPhotos, choice)}`.trim();
 }

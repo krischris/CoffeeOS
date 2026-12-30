@@ -471,7 +471,10 @@ changes**, the default:
 | unknown | known | The backup's record wins. |
 | unknown | unknown | This device's record stays. A bean here without any photo takes the backup's usable photo. |
 
-A usable photo is a WebP, or a JPEG that passes the checks for new photos. If all compared
+A usable photo is one the browser can decode. One that cannot be decoded is not added, so it
+cannot keep out a good photo from another backup. If the decoder itself fails, the photo is
+not added either, nothing is marked as damaged, and a later import can add it; the review and
+the result say so. If all compared
 fields match, the record is unchanged and keeps the later known edit time. A file without the
 column has unknown edit times.
 

@@ -28,6 +28,33 @@ exception for photos below.
 - **Replace** still restores exactly what the backup holds, edit times included.
 - A merge never removes a bean's photo except when a later known edit wins.
 
+## Choice when importing
+
+| Choice | Where a record exists on both sides and differs |
+| --- | --- |
+| **Keep latest changes** (default) | The rule table above. |
+| **Override with backup** | The backup's version always wins, even if it is older. |
+
+- The choice appears in the review step, before confirming, for local archives, old CSV/Parquet
+  files if they have such a step, and merging a Drive backup. If the old CSV/Parquet import has
+  no review step, offer the choice next to its import button.
+- Every import starts on "Keep latest changes". The previous choice is not remembered.
+- With either choice, records that exist only on this device stay. Drive's separate **Replace**
+  still restores exactly what the backup holds.
+- Override can lose data, and that is intended. A bean without a photo in the backup loses its
+  current photo, including when the backup dates from before WebP photos. A photo saved in the
+  backup becomes the one shown.
+- A field the backup format has no column for is not a disagreement: archived state stays as it
+  is on this device. `photo_webp` is not such a case, because both photo columns describe one
+  photo.
+- The override choice says plainly that newer changes and photos on this device can be lost. The
+  preview shows how many records it would overwrite, and changes with the choice.
+- A recovery copy is kept before an override changes anything, for every import type, including
+  old CSV/Parquet files. If the copy cannot be saved, nothing is imported.
+- A record that override changes counts as edited at that moment, so a later "Keep latest
+  changes" merge does not quietly undo the user's decision. Records that already match are
+  unchanged and keep the later known edit time.
+
 ## Edit time
 
 - Add a nullable `updated_at` (UTC, microseconds) to beans and brew sessions. NULL means
@@ -77,6 +104,11 @@ exception for photos below.
 6. Upgrading alone leaves the Drive fingerprint unchanged.
 7. Replace and empty-collection recovery restore the backup exactly.
 8. Regressions are in the maintained harness. `PLAN.md` has a Stage 80.
+9. Both choices give the described result for beans, sessions and photos, and each preview
+   matches what its import does.
+10. Changing the choice after a preview, or changing the collection, never imports under a
+    preview the user did not see.
+11. If the recovery copy for an override cannot be saved, the collection is unchanged.
 
 ## Starting point and process
 

@@ -191,3 +191,18 @@ those fixes:
 
 The sign-off rests on Node and static evidence. It is not Safari, full-suite or deployment
 approval; [TESTS.md](TESTS.md) lists the open Safari items. [Review ledger](REVIEW_LEDGER.md)
+
+### 2026-12-30 · The latest edit wins, `7f3878ae56cd88de7767f935277d6c5932fbb317..7ae5e1c0b92f3ff56c965154c0b1049fbf8abec3`
+
+Two reviewers who wrote none of it worked independently and both **approve** `7ae5e1c`:
+[REV-20261230-05](docs/reviews/REV-20261230-05.md) (Claude Opus 5.6) and
+[REV-20261230-06](docs/reviews/REV-20261230-06.md) (GPT-6.3 Astra).
+
+- **Resolved:** REV-20261230-01-F4, REV-20261230-05-F1 and F2, REV-20261230-06-F1, F2, F4 and
+  F6 to F9. These supersede "awaiting reviewer recheck" above.
+- **Accepted:** REV-20261230-06-F5 by the user (edit times end at year 9999), and F3 by the
+  coordinator (one Drive upload after old JPEG photos are converted), reported to the user.
+- **Open, not blocking:** the unexplained Firefox stall while the database worker loads, and
+  the older rounding of newly typed 16-17 digit numbers.
+
+This is code-review approval, not Safari, full-suite or deployment approval.

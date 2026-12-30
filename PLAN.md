@@ -4380,7 +4380,8 @@ with Back never overwrites records saved in the meantime. Safari tests cover bot
 
 ## Stage 80: The Latest Edit Wins When Merging
 
-- [ ] **Status:** Implemented 2026-12-30; awaiting independent review. Not run in Safari.
+- [ ] **Status:** Implemented 2026-12-30 and approved by two independent reviewers at
+  `7ae5e1c`. Not run in Safari.
 
 ### Goal
 
@@ -4484,7 +4485,7 @@ Findings, commits and regressions are listed in [REVIEW.md](REVIEW.md).
 - `production`, `db-firefox-mvp` and `offline` passed at `0b6995a`
   (`2026-12-30T17-16-40.865Z-1094`). Safari is unverified.
 
-### Recheck fixes — 2026-12-30 (REV-20261230-06-F7 to F9; reviewer recheck pending)
+### Recheck fixes — 2026-12-30 (REV-20261230-06-F7 to F9; resolved)
 
 - Headless Firefox at `4176d37`, run `2026-12-30T17-27-41.159Z-4247`: build, `merge`, `backups`,
   `python-roundtrip`, `drive`, and `upgrade-archive`, `-edit-time` and `-recent` passed.
